@@ -397,20 +397,8 @@ _PREF_KEYS: frozenset[str] = frozenset({
 })
 
 _GAMING_FILE_KEYS: frozenset[str] = frozenset({
-    "gaming.gamemode_auto",
-    "gaming.mangohud_enabled",
     "gaming.mangohud_preset",
     "gaming.mangohud_position",
-    "gaming.fps_limit",
-    "gaming.vsync_mode",
-    "gaming.gamescope_enabled",
-    "gaming.gamescope_upscaler",
-    "gaming.gamescope_sharpness",
-    "gaming.gamescope_hdr",
-    "gaming.wayland_driver",
-    "gaming.ntsync",
-    "gaming.dxvk_async",
-    "gaming.shader_precache",
 })
 
 
@@ -804,9 +792,6 @@ def _probe_one(ctx: _ProbeContext, key: str) -> LiveValue:
         disk = entry.get("disk", val)
         sync = entry.get("sync", SYNC_LIVE)
         detail = entry.get("detail", "")
-        if key == "gaming.ntsync":
-            has_dev = Path("/dev/ntsync").exists()
-            detail = f"/dev/ntsync={'present' if has_dev else 'absent'}" + (f" · {detail}" if detail else "")
         return LiveValue(
             key=key, value=val, disk=disk, sync=sync,
             source=entry.get("source", "gaming_backend"),

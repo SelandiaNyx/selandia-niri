@@ -338,10 +338,10 @@ class TestOmniFrontendPagesAndState(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="selandia-fstate-") as tmp:
             with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}, clear=False):
                 frontend_state.clear_cache()
-                frontend_state.set_value("gaming.mangohud_enabled", True)
+                frontend_state.set_value("gaming.mangohud_preset", "full")
                 frontend_state.set_value("perf.swappiness", 140)
                 frontend_state.clear_cache()
-                self.assertTrue(frontend_state.get("gaming.mangohud_enabled"))
+                self.assertEqual(frontend_state.get("gaming.mangohud_preset"), "full")
                 self.assertEqual(frontend_state.get("perf.swappiness"), 140)
 
     def test_all_twenty_four_pages_instantiate_cleanly_with_dependency_strips(self):
@@ -438,7 +438,7 @@ class TestMenuChefBidirectionalContract(unittest.TestCase):
     """Strict bidirectional law:
     1. Chef doesn't cook / package missing -> Menu control MUST be locked & OFF.
     2. Not on the menu -> Chef & state store MUST NOT keep orphan keys.
-    3. Gamescope upscaling includes Intel XeSS alongside AMD FSR / NVIDIA NIS.
+    3. Gaming layer strictly follows least-change isolation (display-only MangoHud + copy-only official templates).
     """
 
     def test_menu_and_chef_keys_match_one_to_one_via_ast(self):
@@ -469,42 +469,40 @@ class TestMenuChefBidirectionalContract(unittest.TestCase):
             if not cap.wired and isinstance(cap.default, bool) and key != "desktop.bar_tooltip_solid":
                 self.assertFalse(cap.default, f"Unwired capability '{key}' must not default to True")
 
-    def test_missing_mangohud_and_gamescope_lock_controls_and_xess_supported(self):
+    def test_missing_mangohud_and_waydroid_lock_controls_and_keep_global_env_clean(self):
         import panel_gaming
         panel = _MockPanel()
 
-        # Case 1: mangohud & gamescope NOT installed; gamemode, steam, waydroid installed.
+        # Case 1: mangohud & waydroid NOT installed; gamemode & steam installed.
         with tempfile.TemporaryDirectory(prefix="selandia-gaming-locked-") as tmp:
-            env = {**os.environ, "XDG_STATE_HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_DATA_HOME": tmp + "/share"}
+            env = {**os.environ, "XDG_STATE_HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_DATA_HOME": tmp + "/local/share"}
             with patch.dict(os.environ, env, clear=False), \
                  patch.object(software_deps.shutil, "which", return_value=None), \
                  patch.object(capability_registry.shutil, "which", return_value=None):
                 frontend_state.clear_cache()
-                page = panel_gaming.GamingPage(panel, installed_pkgs={"gamemode", "steam", "waydroid"})
+                page = panel_gaming.GamingPage(panel, installed_pkgs={"gamemode", "steam"})
                 self.addCleanup(page.destroy)
 
-                # Missing MangoHud -> switch MUST be disabled and OFF, and backend refuses activation!
-                mh_sw = page.controls["gaming.mangohud_enabled"]
-                self.assertFalse(mh_sw.get_sensitive())
-                self.assertFalse(mh_sw.get_active())
-                ok, _reason = capability_registry.apply_value("gaming.mangohud_enabled", True, installed_pkgs={"gamemode"})
+                # Missing MangoHud -> visual preset buttons & corner combo MUST be disabled and backend rejects writes!
+                for btn in page.controls["gaming.mangohud_preset"].values():
+                    self.assertFalse(btn.get_sensitive())
+                self.assertFalse(page.controls["gaming.mangohud_position"].get_sensitive())
+                ok, _reason = capability_registry.apply_value("gaming.mangohud_preset", "full", installed_pkgs={"gamemode"})
                 self.assertFalse(ok)
 
-                # Missing Gamescope -> switch & upscaler buttons (including Intel XeSS!) MUST be disabled!
-                gs_sw = page.controls["gaming.gamescope_enabled"]
-                self.assertFalse(gs_sw.get_sensitive())
-                self.assertFalse(gs_sw.get_active())
-                up_btns = page.controls["gaming.gamescope_upscaler"]
-                self.assertIn("xess", up_btns)
-                self.assertIn("fsr", up_btns)
-                self.assertIn("nis", up_btns)
-                for b in up_btns.values():
-                    self.assertFalse(b.get_sensitive())
+                # Missing Waydroid -> switches MUST be disabled and OFF!
+                self.assertFalse(page.controls["gaming.waydroid_multiwindow"].get_sensitive())
+                self.assertFalse(page.controls["gaming.waydroid_multiwindow"].get_active())
+                self.assertFalse(page.controls["gaming.waydroid_clipboard"].get_sensitive())
+                self.assertFalse(page.controls["gaming.waydroid_clipboard"].get_active())
 
-                # Installed GameMode -> switch IS sensitive and ready!
-                self.assertTrue(page.controls["gaming.gamemode_auto"].get_sensitive())
+                # Official copy-only launch templates follow desktop Steam + Gamescope + MangoApp rules (never -e).
+                cmds = {item["id"]: item["cmd"] for item in gaming_backend.OFFICIAL_LAUNCH_TEMPLATES}
+                self.assertEqual(cmds["gamemode"], "gamemoderun %command%")
+                self.assertIn("--mangoapp", cmds["gamescope_mangoapp"])
+                self.assertNotIn(" -e ", f" {cmds['gamescope']} ")
 
-        # Case 2: mangohud & gamescope INSTALLED -> controls unlock and write REAL configs on disk!
+        # Case 2: mangohud & waydroid INSTALLED -> display-only MangoHud.conf writes cleanly with ZERO global pollution!
         with tempfile.TemporaryDirectory(prefix="selandia-gaming-live-") as tmp:
             env = {**os.environ, "XDG_STATE_HOME": tmp, "XDG_CONFIG_HOME": tmp + "/cfg", "XDG_DATA_HOME": tmp + "/local/share"}
             full_gaming = {"gamemode", "mangohud", "gamescope", "steam", "waydroid"}
@@ -512,24 +510,25 @@ class TestMenuChefBidirectionalContract(unittest.TestCase):
                 frontend_state.clear_cache()
                 page_live = panel_gaming.GamingPage(panel, installed_pkgs=full_gaming)
                 self.addCleanup(page_live.destroy)
-                self.assertTrue(page_live.controls["gaming.mangohud_enabled"].get_sensitive())
-                self.assertTrue(page_live.controls["gaming.gamescope_enabled"].get_sensitive())
-                self.assertTrue(page_live.controls["gaming.gamescope_upscaler"]["xess"].get_sensitive())
+                for btn in page_live.controls["gaming.mangohud_preset"].values():
+                    self.assertTrue(btn.get_sensitive())
+                self.assertTrue(page_live.controls["gaming.mangohud_position"].get_sensitive())
+                self.assertTrue(page_live.controls["gaming.waydroid_multiwindow"].get_sensitive())
 
-                ok1, _ = capability_registry.apply_value("gaming.mangohud_enabled", True, installed_pkgs=full_gaming)
-                ok2, _ = capability_registry.apply_value("gaming.gamescope_upscaler", "xess", installed_pkgs=full_gaming)
-                ok3, _ = capability_registry.apply_value("gaming.gamescope_enabled", True, installed_pkgs=full_gaming)
-                self.assertTrue(ok1 and ok2 and ok3)
+                ok1, _ = capability_registry.apply_value("gaming.mangohud_preset", "fps", installed_pkgs=full_gaming)
+                ok2, _ = capability_registry.apply_value("gaming.mangohud_position", "top-right", installed_pkgs=full_gaming)
+                self.assertTrue(ok1 and ok2)
 
-                self.assertTrue(gaming_backend.mangohud_conf_path().is_file())
-                self.assertIn("MANGOHUD=1", gaming_backend.game_env_conf_path().read_text())
-                self.assertNotIn("MANGOHUD=", gaming_backend.env_conf_path().read_text())
-                self.assertIn("SELANDIA_UPSCALER=xess", gaming_backend.env_conf_path().read_text())
-                runner = gaming_backend.game_runner_path()
-                self.assertTrue(runner.is_file())
-                runner_text = runner.read_text()
-                self.assertIn("gamescope", runner_text)
-                self.assertIn("mangohud", runner_text)
+                mh_path = gaming_backend.mangohud_conf_path()
+                self.assertTrue(mh_path.is_file())
+                mh_text = mh_path.read_text(encoding="utf-8")
+                directives = [ln.strip() for ln in mh_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                self.assertIn("fps_only", directives)
+                self.assertIn("position=top-right", directives)
+                self.assertFalse(any(d.startswith(("fps_limit", "vsync")) for d in directives))
+                self.assertFalse(gaming_backend.legacy_global_env_path().exists())
+                self.assertFalse(gaming_backend.legacy_runner_env_path().exists())
+                self.assertFalse(gaming_backend.legacy_runner_script_path().exists())
 
     def test_unwired_controls_stay_locked_even_when_package_installed(self):
         # Prism OS 4.0 guarantee: ZERO production capabilities remain unwired.
@@ -626,7 +625,7 @@ class TestMenuChefBidirectionalContract(unittest.TestCase):
                               return_value={"available": True, "badge": "", "badge_kind": "", "reason": ""}), \
                  patch.object(omni_ui.capability_registry, "apply_value", side_effect=_failing_apply):
                 frontend_state.clear_cache()
-                row, sw = omni_ui.omni_switch(panel, "gaming.gamemode_auto", "GameMode")
+                row, sw = omni_ui.omni_switch(panel, "gaming.waydroid_multiwindow", "Waydroid")
                 self.addCleanup(row.destroy)
                 initial = sw.get_active()
                 sw.set_active(not initial)

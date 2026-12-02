@@ -154,7 +154,7 @@ The shortcut library recursively reads `conf/binds.kdl` (including `conf/binds/*
 | --- | --- |
 | 系统概览 | 性能模式切换、无线与蓝牙开关、勿扰、保持唤醒、护眼开关、媒体控制、音量/亮度与实时监控 |
 | 性能与调优 | 节能/平衡/高性能/游戏四档实时联动（PPD/VRR/PipeWire/DND）、自动游戏切换、CPU 频率与 sched_ext、GPU 传感器与 ZRAM/EarlyOOM |
-| 游戏与兼容层 | MangoHud 帧率叠加、Gamescope 缩放、GameMode、Steam/Proton 启动器、游戏窗口规则与 Waydroid |
+| 游戏与兼容层 | MangoHud 纯视觉模板、官方启动参数模板、GameMode 守护策略、兼容层只读诊断、Niri 游戏窗口规则与 Waydroid（遵循最小更改原则，不覆盖 Steam/Lutris 单游戏设置） |
 | 网络、VPN 与代理 | 内嵌 Wi-Fi 扫描/连接/忘记、个人热点、活动与已保存连接、Tailscale 组网、会话代理与 DNS/IPv6 |
 | 蓝牙设备 | 纯 BlueZ D-Bus 适配器开关、已配对设备、附近设备扫描、可见性与开机自动启用策略 |
 | 远程、串流与同步 | Sunshine 串流、OpenSSH 远程登录、Syncthing 同步、Rclone 网盘、Scrcpy 安卓投屏与 ADB |

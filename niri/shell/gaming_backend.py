@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""User-space gaming configuration backend: MangoHud, Gamescope wrapper, Proton env, and Waydroid.
+"""Official-docs compliant, least-change Gaming & Compatibility Layer backend.
 
-Strictly user-scoped (no sudo, no /etc mutations):
-- MangoHud: writes ``~/.config/MangoHud/MangoHud.conf`` and ``MANGOHUD`` env (only when mangohud is installed).
-- Gamescope & GameMode: writes ``~/.local/bin/selandia-game-run`` supporting Intel XeSS, AMD FSR,
-  NVIDIA NIS, Integer, Linear, sharpness, HDR, and gamemoderun (only when respective packages exist).
-- Proton / Wine flags: writes ``~/.config/environment.d/92-selandia-gaming.conf`` for Steam/Lutris/Wine.
-- Waydroid: reads/writes ``persist.waydroid.multi_windows`` via ``waydroid prop`` when installed.
+Architectural principle (Arch Wiki / Valve / GameMode / MangoHud / Gamescope / Waydroid):
+- Anything configurable per-game inside Steam, Lutris, or Proton MUST remain inside those
+  apps (Proton version, PROTON_ENABLE_WAYLAND, PROTON_USE_NTSYNC, DXVK flags, Gamescope
+  resolution/HDR/upscaling, per-game MangoHud toggle, FPS cap, VSync).
+- Control Center NEVER writes global session gaming variables to ``~/.config/environment.d/``,
+  NEVER injects ``MANGOHUD`` into ``lutris/system.yml``, NEVER forces ``fps_limit``/``vsync``
+  in global ``MangoHud.conf``, and NEVER generates a competing wrapper script.
+- Control Center manages ONLY desktop/host-level layers that Steam/Lutris cannot configure:
+  1. Read-only compatibility runtime diagnostics (kernel NTSync, Vulkan/lib32, Gamescope WSI,
+     GameMode/MangoHud binaries, and global environment hygiene audit).
+  2. Pure display-only MangoHud visual template (layout preset & corner in ``MangoHud.conf``).
+  3. Waydroid host integration (``persist.waydroid.multi_windows`` and host clipboard stack).
+  4. Safe one-click cleanup of legacy global gaming overrides.
 """
 from __future__ import annotations
 
@@ -16,14 +23,63 @@ import shutil
 import subprocess
 import tempfile
 
+from i18n import tr
 import software_deps
 
-UPSCALER_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("xess", "Intel XeSS"),
-    ("fsr", "AMD FSR"),
-    ("nis", "NVIDIA NIS"),
-    ("integer", "Integer"),
-    ("linear", "Linear"),
+GLOBAL_CONFLICT_VARS: tuple[str, ...] = (
+    "PROTON_USE_NTSYNC",
+    "PROTON_ENABLE_WAYLAND",
+    "PROTON_ENABLE_NVAPI",
+    "DXVK_ASYNC",
+    "MANGOHUD",
+    "MESA_SHADER_CACHE_DISABLE",
+    "SELANDIA_UPSCALER",
+    "SDL_VIDEO_DRIVER",
+)
+
+MANGOHUD_MANAGED_PREFIX = "# Managed by Selandia Control Center"
+
+OFFICIAL_LAUNCH_TEMPLATES: tuple[dict[str, str], ...] = (
+    {
+        "id": "gamemode",
+        "title_en": "Steam + GameMode (Recommended default)",
+        "title_zh": "Steam + GameMode（常规推荐默认）",
+        "cmd": "gamemoderun %command%",
+        "note_en": "Raises CPU/I/O priority per game without altering graphics or overlay hooks.",
+        "note_zh": "仅对该游戏启用 CPU/I/O 优先级调度，不干预画面与 Steam 覆盖层。",
+    },
+    {
+        "id": "mangohud",
+        "title_en": "Steam + MangoHud + GameMode",
+        "title_zh": "Steam + MangoHud 监控 + GameMode",
+        "cmd": "mangohud gamemoderun %command%",
+        "note_en": "Enables MangoHud per game outside Gamescope using your display-only MangoHud.conf.",
+        "note_zh": "不使用 Gamescope 时按游戏启用 MangoHud（仅套用样式与位置，不强改限帧）。",
+    },
+    {
+        "id": "gamescope",
+        "title_en": "Steam + Gamescope (Desktop 4K@160Hz)",
+        "title_zh": "Steam + Gamescope 桌面微合成器（4K@160Hz）",
+        "cmd": "gamescope -W 3840 -H 2160 -r 160 -f -- gamemoderun %command%",
+        "note_en": "Desktop Steam omits -e so the window maps normally; Steam Overlay passes through automatically.",
+        "note_zh": "桌面 Steam 不加 -e 避免隐藏窗口；游戏内可自由切 4K/2K 且自动透传 Steam 覆盖层。",
+    },
+    {
+        "id": "gamescope_mangoapp",
+        "title_en": "Steam + Gamescope + MangoApp (Official chaining)",
+        "title_zh": "Steam + Gamescope + MangoApp（官方推荐组合）",
+        "cmd": "gamescope -W 3840 -H 2160 -r 160 -f --mangoapp -- gamemoderun %command%",
+        "note_en": "Per Arch Wiki & Gamescope docs, use --mangoapp inside Gamescope instead of mangohud.",
+        "note_zh": "按 Arch Wiki 官方规范，Gamescope 内必须用 --mangoapp 而非外层叠套 mangohud。",
+    },
+    {
+        "id": "proton_wayland",
+        "title_en": "Per-game Proton Native Wayland",
+        "title_zh": "单游戏启用 Proton 原生 Wayland 驱动",
+        "cmd": "PROTON_ENABLE_WAYLAND=1 gamemoderun %command%",
+        "note_en": "Set per title only for Wine/Proton games that do not depend on X11 Steam Overlay.",
+        "note_zh": "仅对无需 X11 Steam 覆盖层的单款 Proton 游戏开启，避免全局影响其他游戏。",
+    },
 )
 
 
@@ -39,24 +95,22 @@ def _local_bin() -> Path:
     return _xdg_data().parent / "bin"
 
 
-def lutris_system_yml_path() -> Path:
-    return _xdg_data() / "lutris/system.yml"
-
-
 def mangohud_conf_path() -> Path:
     return _xdg_config() / "MangoHud/MangoHud.conf"
 
 
-def env_conf_path() -> Path:
+def legacy_global_env_path() -> Path:
+    """Deprecated global session env file (audited & removed by cleanup; never created)."""
     return _xdg_config() / "environment.d/92-selandia-gaming.conf"
 
 
-def game_env_conf_path() -> Path:
-    """Per-game runner flags (kept out of global environment.d to avoid polluting desktop Vulkan apps)."""
+def legacy_runner_env_path() -> Path:
+    """Deprecated per-game env mirror (audited & removed by cleanup; never created)."""
     return _xdg_config() / "selandia-niri/gaming-runner.env"
 
 
-def game_runner_path() -> Path:
+def legacy_runner_script_path() -> Path:
+    """Deprecated global wrapper script (audited & removed by cleanup; never created)."""
     return _local_bin() / "selandia-game-run"
 
 
@@ -67,6 +121,8 @@ def _atomic_write(path: Path, text: str, *, mode: int = 0o644) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             os.fchmod(fh.fileno(), mode)
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -81,15 +137,23 @@ def _has(pkg: str, binary: str = "", *, installed_pkgs: set[str] | None = None) 
 
 
 def sync_mangohud_config(state: dict, *, installed_pkgs: set[str] | None = None) -> bool:
-    """Write ``~/.config/MangoHud/MangoHud.conf`` ONLY when mangohud is installed."""
+    """Write display-only ``~/.config/MangoHud/MangoHud.conf`` (layout & corner ONLY).
+
+    Strictly omits ``fps_limit`` and ``vsync`` so global MangoHud styling never overrides
+    in-game frame limiters, Lutris DXVK_CONFIG, Gamescope, or Wayland VRR.
+    """
     if not _has("mangohud", "mangohud", installed_pkgs=installed_pkgs):
         return False
     preset = str(state.get("gaming.mangohud_preset", "compact"))
+    if preset not in ("fps", "compact", "full"):
+        preset = "compact"
     position = str(state.get("gaming.mangohud_position", "top-left"))
-    fps_limit = int(state.get("gaming.fps_limit", 0) or 0)
-    vsync = str(state.get("gaming.vsync_mode", "adaptive"))
+    if position not in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        position = "top-left"
 
-    lines = ["# Managed by Selandia Control Center (Gaming)"]
+    lines = [
+        f"{MANGOHUD_MANAGED_PREFIX} (Display Style Only — timing left to game/Steam/Lutris)",
+    ]
     if preset == "fps":
         lines.append("fps_only")
     elif preset == "full":
@@ -97,203 +161,156 @@ def sync_mangohud_config(state: dict, *, installed_pkgs: set[str] | None = None)
     else:
         lines.extend(["horizontal", "horizontal_stretch=0", "fps", "frametime=1", "gpu_stats", "cpu_stats", "vram", "ram"])
     lines.extend(["background_alpha=0", "text_outline", f"position={position}"])
-    if fps_limit > 0:
-        lines.append(f"fps_limit={fps_limit}")
-    vsync_map = {"off": "1", "adaptive": "2", "on": "3"}
-    if vsync in vsync_map:
-        lines.append(f"vsync={vsync_map[vsync]}")
     _atomic_write(mangohud_conf_path(), "\n".join(lines) + "\n")
     return True
 
 
-def sync_gaming_environment(state: dict, *, installed_pkgs: set[str] | None = None) -> Path:
-    """Write ``~/.config/environment.d/92-selandia-gaming.conf`` for safe session flags
-    and ``~/.config/selandia-niri/gaming-runner.env`` for per-game Vulkan/MangoHud flags."""
-    lines = ["# Managed by Selandia Control Center — session flags for installed gaming packages"]
-    runner_lines = ["# Managed by Selandia Control Center — per-game wrapper flags (sourced by selandia-game-run)"]
-    if _has("mangohud", "mangohud", installed_pkgs=installed_pkgs):
-        runner_lines.append(f"MANGOHUD={'1' if state.get('gaming.mangohud_enabled') else '0'}")
-
-    has_runner = any(
-        _has(pkg, cmd, installed_pkgs=installed_pkgs)
-        for pkg, cmd in (("steam", "steam"), ("lutris", "lutris"), ("wine", "wine"))
-    )
-    if has_runner:
-        lines.append(f"PROTON_USE_NTSYNC={'1' if state.get('gaming.ntsync') else '0'}")
-        lines.append(f"MESA_SHADER_CACHE_DISABLE={'0' if state.get('gaming.shader_precache') else '1'}")
-        upscaler = str(state.get("gaming.gamescope_upscaler", "xess"))
-        lines.append(f"SELANDIA_UPSCALER={upscaler}")
-        # Keep PROTON_ENABLE_WAYLAND scoped to per-game wrappers instead of global session env.
-        runner_lines.append(f"PROTON_ENABLE_WAYLAND={'1' if state.get('gaming.wayland_driver') else '0'}")
-        runner_lines.append(f"DXVK_ASYNC={'1' if state.get('gaming.dxvk_async') else '0'}")
-    # Persist Gamescope & FPS sub-options inside per-game runner env (never global systemd env)
-    # so probe read-after-write remains authoritative even when Gamescope is off or upscaler is XeSS.
-    runner_lines.append(f"SELANDIA_UPSCALER={str(state.get('gaming.gamescope_upscaler', 'xess'))}")
-    runner_lines.append(f"SELANDIA_GAMESCOPE_SHARPNESS={max(0, min(20, int(state.get('gaming.gamescope_sharpness', 5) or 0)))}")
-    runner_lines.append(f"SELANDIA_GAMESCOPE_HDR={'1' if state.get('gaming.gamescope_hdr') else '0'}")
-    runner_lines.append(f"SELANDIA_FPS_LIMIT={max(0, int(state.get('gaming.fps_limit', 0) or 0))}")
-    path = env_conf_path()
-    _atomic_write(path, "\n".join(lines) + "\n")
-    _atomic_write(game_env_conf_path(), "\n".join(runner_lines) + "\n")
-    _sync_systemd_user_env([line for line in lines if "=" in line and not line.startswith("#")])
-    _unset_systemd_user_env(["MANGOHUD", "DXVK_ASYNC", "PROTON_ENABLE_NVAPI", "PROTON_ENABLE_WAYLAND"])
-    _sync_lutris_mangohud(state, installed_pkgs=installed_pkgs)
-    return path
-
-
-def _sync_systemd_user_env(assignments: list[str]) -> None:
-    """Push active gaming flags to systemd --user so newly activated services see them live."""
-    if not assignments or not shutil.which("systemctl"):
-        return
+def _systemd_user_env() -> dict[str, str]:
+    if not shutil.which("systemctl"):
+        return {}
     try:
-        subprocess.run(
-            ["systemctl", "--user", "set-environment", *assignments],
-            capture_output=True, text=True, timeout=4, check=False,
+        res = subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            capture_output=True, text=True, timeout=3, check=False,
         )
+        if res.returncode != 0:
+            return {}
+        out: dict[str, str] = {}
+        for line in res.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                out[k] = v
+        return out
     except (OSError, subprocess.SubprocessError):
-        pass
+        return {}
 
 
-def _unset_systemd_user_env(names: list[str]) -> None:
-    """Remove per-game-only or obsolete flags from systemd --user session environment."""
-    if not names or not shutil.which("systemctl"):
-        return
-    try:
-        subprocess.run(
-            ["systemctl", "--user", "unset-environment", *names],
-            capture_output=True, text=True, timeout=4, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
-def _sync_lutris_mangohud(state: dict, *, installed_pkgs: set[str] | None = None) -> bool:
-    """Sync MANGOHUD into Lutris global system.yml so Lutris games pick up live toggles."""
-    if not _has("mangohud", "mangohud", installed_pkgs=installed_pkgs):
-        return False
-    sys_yml = lutris_system_yml_path()
-    if not sys_yml.parent.is_dir():
+def _mangohud_has_timing_overrides(path: Path) -> bool:
+    if not path.is_file():
         return False
     try:
-        import yaml
-    except ImportError:
-        return False
-    data: dict = {}
-    if sys_yml.is_file():
-        try:
-            loaded = yaml.safe_load(sys_yml.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = loaded
-        except (OSError, yaml.YAMLError):
-            return False
-    sys_sec = data.get("system")
-    if not isinstance(sys_sec, dict):
-        sys_sec = {}
-        data["system"] = sys_sec
-    env_sec = sys_sec.get("env")
-    if not isinstance(env_sec, dict):
-        env_sec = {}
-        sys_sec["env"] = env_sec
-    if state.get("gaming.mangohud_enabled"):
-        env_sec["MANGOHUD"] = "1"
-    else:
-        env_sec.pop("MANGOHUD", None)
-        if not env_sec:
-            sys_sec.pop("env", None)
-    _atomic_write(sys_yml, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
-    return True
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = raw.strip()
+            if not s or s.startswith("#"):
+                continue
+            key = s.split("=", 1)[0].strip()
+            if key in ("fps_limit", "vsync"):
+                return True
+    except OSError:
+        pass
+    return False
 
 
-def sync_game_runner_script(state: dict, *, installed_pkgs: set[str] | None = None) -> Path:
-    """Generate executable ``~/.local/bin/selandia-game-run`` wrapper for Steam / Lutris launch options."""
-    has_gm = _has("gamemode", "gamemoderun", installed_pkgs=installed_pkgs)
-    has_mh = _has("mangohud", "mangohud", installed_pkgs=installed_pkgs)
-    has_gs = _has("gamescope", "gamescope", installed_pkgs=installed_pkgs)
+def audit_global_conflicts(*, session_env: dict[str, str] | None = None) -> dict:
+    """Detect legacy or conflicting global gaming files and session environment overrides."""
+    stale_files: list[str] = []
+    for candidate in (legacy_global_env_path(), legacy_runner_env_path(), legacy_runner_script_path()):
+        if candidate.is_file() or candidate.is_symlink():
+            stale_files.append(str(candidate))
 
-    prefix: list[str] = []
-    if has_gs and state.get("gaming.gamescope_enabled"):
-        gs_args = ["gamescope"]
-        upscaler = str(state.get("gaming.gamescope_upscaler", "xess"))
-        # Gamescope native filter flags: fsr, nis, integer, linear;
-        # Intel XeSS is an in-game Vulkan/XMX/DP4a upscaler paired with sharp/linear compositor scaling.
-        gs_filter = {"fsr": "fsr", "nis": "nis", "integer": "integer", "linear": "linear", "xess": "linear"}.get(upscaler, "linear")
-        gs_args.extend(["-F", gs_filter])
-        sharp = int(state.get("gaming.gamescope_sharpness", 5) or 0)
-        if gs_filter in ("fsr", "nis"):
-            gs_args.extend(["--sharpness", str(max(0, min(20, sharp)))])
-        if state.get("gaming.gamescope_hdr"):
-            gs_args.append("--hdr-enabled")
-        fps_limit = int(state.get("gaming.fps_limit", 0) or 0)
-        if fps_limit > 0:
-            gs_args.extend(["-r", str(fps_limit)])
-        gs_args.append("--")
-        prefix.extend(gs_args)
+    env_map = _systemd_user_env() if session_env is None else session_env
+    polluted_vars = [var for var in GLOBAL_CONFLICT_VARS if var in env_map]
 
-    if has_gm and state.get("gaming.gamemode_auto"):
-        prefix.append("gamemoderun")
-    if has_mh and state.get("gaming.mangohud_enabled"):
-        prefix.append("mangohud")
+    mh_path = mangohud_conf_path()
+    mh_timing = _mangohud_has_timing_overrides(mh_path)
 
-    env_exports = []
-    if state.get("gaming.wayland_driver"):
-        env_exports.append("export PROTON_ENABLE_WAYLAND=1")
-    if state.get("gaming.ntsync"):
-        env_exports.append("export PROTON_USE_NTSYNC=1")
-    if state.get("gaming.dxvk_async"):
-        env_exports.append("export DXVK_ASYNC=1")
-    if state.get("gaming.gamescope_upscaler") == "xess":
-        env_exports.append("export SELANDIA_UPSCALER=xess")
-
-    body = [
-        "#!/usr/bin/env bash",
-        "# Managed by Selandia Control Center — Steam launch option: selandia-game-run %command%",
-        "set -euo pipefail",
-        *env_exports,
-        f'exec {" ".join(prefix)} "$@"' if prefix else 'exec "$@"',
-    ]
-    path = game_runner_path()
-    _atomic_write(path, "\n".join(body) + "\n", mode=0o755)
-    return path
-
-
-def launch_command_preview(state: dict, *, installed_pkgs: set[str] | None = None) -> str:
-    """Human-readable preview of the active wrapper command."""
-    has_gm = _has("gamemode", "gamemoderun", installed_pkgs=installed_pkgs)
-    has_mh = _has("mangohud", "mangohud", installed_pkgs=installed_pkgs)
-    has_gs = _has("gamescope", "gamescope", installed_pkgs=installed_pkgs)
-    parts: list[str] = []
-    if state.get("gaming.wayland_driver"):
-        parts.append("PROTON_ENABLE_WAYLAND=1")
-    if state.get("gaming.ntsync"):
-        parts.append("PROTON_USE_NTSYNC=1")
-    if has_gs and state.get("gaming.gamescope_enabled"):
-        up = str(state.get("gaming.gamescope_upscaler", "xess"))
-        parts.append(f"gamescope[{up}] --")
-    if has_gm and state.get("gaming.gamemode_auto"):
-        parts.append("gamemoderun")
-    if has_mh and state.get("gaming.mangohud_enabled"):
-        parts.append("mangohud")
-    parts.append("%command%")
-    return " ".join(parts)
-
-
-def apply_gaming_state(state: dict, *, installed_pkgs: set[str] | None = None) -> dict:
-    """Apply all currently installed gaming backend configs atomically."""
-    mh_ok = sync_mangohud_config(state, installed_pkgs=installed_pkgs)
-    env_path = sync_gaming_environment(state, installed_pkgs=installed_pkgs)
-    run_path = sync_game_runner_script(state, installed_pkgs=installed_pkgs)
     return {
-        "mangohud_written": mh_ok,
-        "env_path": str(env_path),
-        "runner_path": str(run_path),
-        "preview": launch_command_preview(state, installed_pkgs=installed_pkgs),
+        "clean": not stale_files and not polluted_vars and not mh_timing,
+        "stale_files": stale_files,
+        "polluted_vars": polluted_vars,
+        "mangohud_timing_override": mh_timing,
+    }
+
+
+def clean_legacy_global_overrides(*, touch_systemd: bool = True) -> dict:
+    """Remove legacy global gaming overrides so Steam and Lutris manage games without conflict."""
+    removed_files: list[str] = []
+    for candidate in (legacy_global_env_path(), legacy_runner_env_path(), legacy_runner_script_path()):
+        if candidate.is_file() or candidate.is_symlink():
+            candidate.unlink(missing_ok=True)
+            removed_files.append(str(candidate))
+
+    unset_vars: list[str] = []
+    if touch_systemd and shutil.which("systemctl"):
+        env_map = _systemd_user_env()
+        active_vars = [var for var in GLOBAL_CONFLICT_VARS if var in env_map]
+        if removed_files or active_vars:
+            # Flush systemd-environment-d-generator cached entries from deleted environment.d files.
+            subprocess.run(
+                ["systemctl", "--user", "daemon-reload"],
+                capture_output=True, text=True, timeout=6, check=False,
+            )
+        if active_vars:
+            subprocess.run(
+                ["systemctl", "--user", "unset-environment", *active_vars],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
+            unset_vars = active_vars
+
+    stripped_mangohud = False
+    mh_path = mangohud_conf_path()
+    if mh_path.is_file() and _mangohud_has_timing_overrides(mh_path):
+        try:
+            text = mh_path.read_text(encoding="utf-8", errors="replace")
+            if MANGOHUD_MANAGED_PREFIX in text:
+                kept = [
+                    ln for ln in text.splitlines()
+                    if ln.strip().split("=", 1)[0].strip() not in ("fps_limit", "vsync")
+                ]
+                _atomic_write(mh_path, "\n".join(kept).rstrip() + "\n")
+                stripped_mangohud = True
+        except OSError:
+            pass
+
+    return {
+        "removed_files": removed_files,
+        "unset_vars": unset_vars,
+        "stripped_mangohud_timing": stripped_mangohud,
+        "audit": audit_global_conflicts(session_env={} if not touch_systemd else None),
+    }
+
+
+def read_runtime_diagnostics(*, installed_pkgs: set[str] | None = None) -> dict:
+    """Read-only probe of host gaming/compatibility layer readiness (zero file mutations)."""
+    pkgs = software_deps.installed_pacman_packages() if installed_pkgs is None else installed_pkgs
+    ntsync_dev = Path("/dev/ntsync").exists()
+    kernel_release = os.uname().release
+
+    icd_dir = Path("/usr/share/vulkan/icd.d")
+    icds = sorted(p.name for p in icd_dir.glob("*.json")) if icd_dir.is_dir() else []
+    has_lib32_vk = any(
+        p in pkgs for p in ("lib32-vulkan-intel", "lib32-vulkan-radeon", "lib32-nvidia-utils", "lib32-amdvlk")
+    )
+
+    layer_dir = Path("/usr/share/vulkan/implicit_layer.d")
+    has_gs_wsi = bool(layer_dir.is_dir() and list(layer_dir.glob("*gamescope_wsi*.json")))
+
+    has_gamemode = _has("gamemode", "gamemoded", installed_pkgs=pkgs)
+    has_lib32_gm = "lib32-gamemode" in pkgs
+    has_mangohud = _has("mangohud", "mangohud", installed_pkgs=pkgs)
+    has_mangoapp = bool(shutil.which("mangoapp"))
+    has_gamescope = _has("gamescope", "gamescope", installed_pkgs=pkgs)
+
+    hygiene = audit_global_conflicts()
+    return {
+        "kernel_release": kernel_release,
+        "ntsync_ready": ntsync_dev,
+        "vulkan_icds": icds,
+        "lib32_vulkan": has_lib32_vk,
+        "gamescope_ready": has_gamescope,
+        "gamescope_wsi": has_gs_wsi,
+        "gamemode_ready": has_gamemode,
+        "lib32_gamemode": has_lib32_gm,
+        "mangohud_ready": has_mangohud,
+        "mangoapp_ready": has_mangoapp,
+        "hygiene": hygiene,
     }
 
 
 def set_waydroid_multiwindow(enabled: bool) -> tuple[bool, str]:
     """Apply Waydroid multi-window property when waydroid is installed."""
     if not shutil.which("waydroid"):
-        return False, "waydroid is not installed"
+        return False, tr("waydroid is not installed", "未安装 Waydroid")
     val = "true" if enabled else "false"
     try:
         res = subprocess.run(
@@ -310,7 +327,6 @@ def set_waydroid_multiwindow(enabled: bool) -> tuple[bool, str]:
 def set_waydroid_clipboard(enabled: bool) -> tuple[bool, str]:
     """Verify real Waydroid host clipboard stack (python-pyclip + wl-clipboard)."""
     import importlib.util
-    from i18n import tr
     if not shutil.which("waydroid"):
         return False, tr("waydroid is not installed", "未安装 Waydroid")
     has_pyclip = importlib.util.find_spec("pyclip") is not None
@@ -367,48 +383,11 @@ def _parse_kv_file(path: Path) -> tuple[dict[str, str], dict[str, int]]:
 
 
 def read_applied_state() -> dict[str, dict]:
-    """Read real on-disk gaming files written by ``apply_gaming_state`` & ``gamemode.ini``."""
-    import re
-    import config_structured
-
+    """Read real on-disk MangoHud display-only appearance settings."""
     out: dict[str, dict] = {}
-    gm_path = _xdg_config() / "gamemode.ini"
     mh_path = mangohud_conf_path()
-    env_path = env_conf_path()
-    runner_env_path = game_env_conf_path()
-    script_path = game_runner_path()
-
-    # 1. GameMode wrapper status (~/.local/bin/selandia-game-run)
-    # Matches sync_game_runner_script(), which adds/removes `gamemoderun` on toggle.
-    script_exists = script_path.is_file()
-    exec_line = ""
-    exec_lineno = None
-    if script_exists:
-        for i, ln in enumerate(script_path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            if ln.strip().startswith("exec "):
-                exec_line = ln.strip()
-                exec_lineno = i
-                break
-    gm_in_runner = bool(re.search(r"\bgamemoderun\b", exec_line))
-    gm_detail = ""
-    if gm_path.is_file():
-        gm_parsed = config_structured.gamemode_parse(gm_path.read_text(encoding="utf-8", errors="replace"))
-        gm_detail = gm_parsed.get("custom_start", "")
-    out["gaming.gamemode_auto"] = {
-        "value": gm_in_runner,
-        "disk": gm_in_runner if script_exists else None,
-        "sync": "live" if script_exists else "absent",
-        "source": "selandia-game-run",
-        "config_id": "desk.gamemode" if gm_path.is_file() else None,
-        "path": str(script_path),
-        "line": exec_lineno,
-        "detail": gm_detail,
-    }
-
-    # 2. MangoHud.conf
     mh_vals, mh_lines = _parse_kv_file(mh_path)
-    mh_exists = mh_path.is_file()
-    if mh_exists:
+    if mh_path.is_file():
         if "fps_only" in mh_vals:
             preset, p_line = "fps", mh_lines.get("fps_only")
         elif "full" in mh_vals:
@@ -416,10 +395,6 @@ def read_applied_state() -> dict[str, dict]:
         else:
             preset, p_line = "compact", mh_lines.get("horizontal", 1)
         pos = mh_vals.get("position", "top-left")
-        fps_raw = mh_vals.get("fps_limit", "0")
-        fps_val = int(fps_raw) if fps_raw.isdigit() else 0
-        vsync_inv = {"1": "off", "2": "adaptive", "3": "on"}
-        vsync = vsync_inv.get(mh_vals.get("vsync", "2"), "adaptive")
         out["gaming.mangohud_preset"] = {
             "value": preset, "disk": preset, "sync": "live",
             "source": "MangoHud.conf", "config_id": None, "path": str(mh_path), "line": p_line,
@@ -428,181 +403,10 @@ def read_applied_state() -> dict[str, dict]:
             "value": pos, "disk": pos, "sync": "live",
             "source": "MangoHud.conf", "config_id": None, "path": str(mh_path), "line": mh_lines.get("position"),
         }
-        out["gaming.fps_limit"] = {
-            "value": fps_val, "disk": fps_val, "sync": "live",
-            "source": "MangoHud.conf", "config_id": None, "path": str(mh_path), "line": mh_lines.get("fps_limit"),
-        }
-        out["gaming.vsync_mode"] = {
-            "value": vsync, "disk": vsync, "sync": "live",
-            "source": "MangoHud.conf", "config_id": None, "path": str(mh_path), "line": mh_lines.get("vsync"),
-        }
     else:
-        for k, dflt in (
-            ("gaming.mangohud_preset", "compact"),
-            ("gaming.mangohud_position", "top-left"),
-            ("gaming.fps_limit", 0),
-            ("gaming.vsync_mode", "adaptive"),
-        ):
+        for k, dflt in (("gaming.mangohud_preset", "compact"), ("gaming.mangohud_position", "top-left")):
             out[k] = {
                 "value": dflt, "disk": None, "sync": "absent",
                 "source": "MangoHud.conf", "config_id": None, "path": str(mh_path), "line": None,
             }
-
-    # 3. Per-game runner env (~/.config/selandia-niri/gaming-runner.env)
-    renv_vals, renv_lines = _parse_kv_file(runner_env_path)
-    renv_exists = runner_env_path.is_file()
-    out["gaming.mangohud_enabled"] = {
-        "value": renv_vals.get("MANGOHUD") == "1",
-        "disk": renv_vals.get("MANGOHUD") == "1" if renv_exists else None,
-        "sync": "live" if renv_exists and "MANGOHUD" in renv_vals else "absent",
-        "source": "gaming-runner.env",
-        "config_id": None,
-        "path": str(runner_env_path),
-        "line": renv_lines.get("MANGOHUD"),
-    }
-    out["gaming.dxvk_async"] = {
-        "value": renv_vals.get("DXVK_ASYNC") == "1",
-        "disk": renv_vals.get("DXVK_ASYNC") == "1" if renv_exists else None,
-        "sync": "live" if renv_exists and "DXVK_ASYNC" in renv_vals else "absent",
-        "source": "gaming-runner.env",
-        "config_id": None,
-        "path": str(runner_env_path),
-        "line": renv_lines.get("DXVK_ASYNC"),
-    }
-
-    out["gaming.wayland_driver"] = {
-        "value": renv_vals.get("PROTON_ENABLE_WAYLAND") == "1",
-        "disk": renv_vals.get("PROTON_ENABLE_WAYLAND") == "1" if renv_exists else None,
-        "sync": "live" if renv_exists and "PROTON_ENABLE_WAYLAND" in renv_vals else "absent",
-        "source": "gaming-runner.env",
-        "config_id": None,
-        "path": str(runner_env_path),
-        "line": renv_lines.get("PROTON_ENABLE_WAYLAND"),
-    }
-
-    # 4. Session gaming env (~/.config/environment.d/92-selandia-gaming.conf)
-    env_vals, env_lines = _parse_kv_file(env_path)
-    env_exists = env_path.is_file()
-    out["gaming.ntsync"] = {
-        "value": env_vals.get("PROTON_USE_NTSYNC") == "1",
-        "disk": env_vals.get("PROTON_USE_NTSYNC") == "1" if env_exists else None,
-        "sync": "live" if env_exists and "PROTON_USE_NTSYNC" in env_vals else "absent",
-        "source": "92-selandia-gaming.conf",
-        "config_id": None,
-        "path": str(env_path),
-        "line": env_lines.get("PROTON_USE_NTSYNC"),
-    }
-    out["gaming.shader_precache"] = {
-        "value": env_vals.get("MESA_SHADER_CACHE_DISABLE") == "0",
-        "disk": env_vals.get("MESA_SHADER_CACHE_DISABLE") == "0" if env_exists else None,
-        "sync": "live" if env_exists and "MESA_SHADER_CACHE_DISABLE" in env_vals else "absent",
-        "source": "92-selandia-gaming.conf",
-        "config_id": None,
-        "path": str(env_path),
-        "line": env_lines.get("MESA_SHADER_CACHE_DISABLE"),
-    }
-
-    # 5. Wrapper script (~/.local/bin/selandia-game-run) + per-game runner env fallbacks
-    gs_enabled = "gamescope " in exec_line
-    up_val = env_vals.get("SELANDIA_UPSCALER") or renv_vals.get("SELANDIA_UPSCALER")
-    m_filter = re.search(r"-F\s+(\S+)", exec_line)
-    if m_filter and up_val != "xess":
-        up_val = m_filter.group(1)
-    if not up_val:
-        up_val = "xess"
-
-    m_sharp = re.search(r"--sharpness\s+(\d+)", exec_line)
-    if m_sharp:
-        sharp_val = int(m_sharp.group(1))
-        sharp_src, sharp_path, sharp_line = "selandia-game-run", str(script_path), exec_lineno
-        sharp_sync = "live"
-    elif "SELANDIA_GAMESCOPE_SHARPNESS" in renv_vals and renv_vals["SELANDIA_GAMESCOPE_SHARPNESS"].isdigit():
-        sharp_val = int(renv_vals["SELANDIA_GAMESCOPE_SHARPNESS"])
-        sharp_src, sharp_path, sharp_line = "gaming-runner.env", str(runner_env_path), renv_lines.get("SELANDIA_GAMESCOPE_SHARPNESS")
-        sharp_sync = "live"
-    else:
-        sharp_val = 5
-        sharp_src, sharp_path, sharp_line = "selandia-game-run", str(script_path), exec_lineno
-        sharp_sync = "live" if script_exists else "absent"
-
-    if gs_enabled:
-        hdr_val = "--hdr-enabled" in exec_line
-        hdr_src, hdr_path, hdr_line = "selandia-game-run", str(script_path), exec_lineno
-        hdr_sync = "live"
-    elif "SELANDIA_GAMESCOPE_HDR" in renv_vals:
-        hdr_val = renv_vals["SELANDIA_GAMESCOPE_HDR"] == "1"
-        hdr_src, hdr_path, hdr_line = "gaming-runner.env", str(runner_env_path), renv_lines.get("SELANDIA_GAMESCOPE_HDR")
-        hdr_sync = "live"
-    else:
-        hdr_val = False
-        hdr_src, hdr_path, hdr_line = "selandia-game-run", str(script_path), exec_lineno
-        hdr_sync = "live" if script_exists else "absent"
-
-    m_fps = re.search(r"\s-r\s+(\d+)", exec_line)
-    if out["gaming.fps_limit"]["sync"] == "absent":
-        if m_fps:
-            out["gaming.fps_limit"] = {
-                "value": int(m_fps.group(1)), "disk": int(m_fps.group(1)), "sync": "live",
-                "source": "selandia-game-run", "config_id": None, "path": str(script_path), "line": exec_lineno,
-            }
-        elif "SELANDIA_FPS_LIMIT" in renv_vals and renv_vals["SELANDIA_FPS_LIMIT"].isdigit():
-            fps_v = int(renv_vals["SELANDIA_FPS_LIMIT"])
-            out["gaming.fps_limit"] = {
-                "value": fps_v, "disk": fps_v, "sync": "live",
-                "source": "gaming-runner.env", "config_id": None,
-                "path": str(runner_env_path), "line": renv_lines.get("SELANDIA_FPS_LIMIT"),
-            }
-
-    out["gaming.gamescope_enabled"] = {
-        "value": gs_enabled,
-        "disk": gs_enabled if script_exists else None,
-        "sync": "live" if script_exists else "absent",
-        "source": "selandia-game-run",
-        "config_id": None,
-        "path": str(script_path),
-        "line": exec_lineno,
-    }
-    has_up = ("SELANDIA_UPSCALER" in env_vals) or ("SELANDIA_UPSCALER" in renv_vals) or script_exists
-    up_src = (
-        "92-selandia-gaming.conf" if "SELANDIA_UPSCALER" in env_vals
-        else "gaming-runner.env" if "SELANDIA_UPSCALER" in renv_vals
-        else "selandia-game-run"
-    )
-    up_path = (
-        env_path if "SELANDIA_UPSCALER" in env_vals
-        else runner_env_path if "SELANDIA_UPSCALER" in renv_vals
-        else script_path
-    )
-    up_line = (
-        env_lines.get("SELANDIA_UPSCALER") if "SELANDIA_UPSCALER" in env_vals
-        else renv_lines.get("SELANDIA_UPSCALER") if "SELANDIA_UPSCALER" in renv_vals
-        else exec_lineno
-    )
-    out["gaming.gamescope_upscaler"] = {
-        "value": up_val,
-        "disk": up_val if has_up else None,
-        "sync": "live" if has_up else "absent",
-        "source": up_src,
-        "config_id": None,
-        "path": str(up_path),
-        "line": up_line,
-    }
-    out["gaming.gamescope_sharpness"] = {
-        "value": sharp_val,
-        "disk": sharp_val if sharp_sync == "live" else None,
-        "sync": sharp_sync,
-        "source": sharp_src,
-        "config_id": None,
-        "path": sharp_path,
-        "line": sharp_line,
-    }
-    out["gaming.gamescope_hdr"] = {
-        "value": hdr_val,
-        "disk": hdr_val if hdr_sync == "live" else None,
-        "sync": hdr_sync,
-        "source": hdr_src,
-        "config_id": None,
-        "path": hdr_path,
-        "line": hdr_line,
-    }
     return out

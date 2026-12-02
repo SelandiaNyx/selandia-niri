@@ -1,5 +1,15 @@
-"""Gaming page: GameMode, MangoHud, Gamescope upscaling, Proton/Wine environment,
-Waydroid, and structured editors for gamemode.ini and Niri window-rules-games.kdl.
+"""Gaming & Compatibility Layer page (official-docs compliant, least-change architecture).
+
+Design principle:
+- Per-game settings (Proton version, PROTON_ENABLE_WAYLAND, PROTON_USE_NTSYNC, DXVK,
+  Gamescope resolution/HDR/upscaling, per-game MangoHud toggle, FPS limit & VSync) stay
+  inside Steam or Lutris so global config never conflicts with individual games.
+- Control Center configures ONLY desktop/compositor/daemon layers that Steam & Lutris cannot:
+  1. Display-only MangoHud visual template (~/.config/MangoHud/MangoHud.conf)
+  2. GameMode daemon policy (~/.config/gamemode.ini via DiffSheet)
+  3. Read-only compatibility runtime diagnostics & global-env conflict cleanup
+  4. Niri compositor game window rules (conf/window-rules-games.kdl via DiffSheet)
+  5. Waydroid Android container host integration (waydroid prop & clipboard stack)
 """
 from __future__ import annotations
 
@@ -13,17 +23,14 @@ import capability_registry
 import config_files_backend as cfg_backend
 import config_structured
 from control_widgets import card_grid, data_row, grid_add, pack, setting_row, status_badge, style, wrap_label
-import frontend_state
 import gaming_backend
 from i18n import tr
 from omni_ui import (
-    DependencyStrip,
     SubtabBar,
     bento_card,
     omni_action_grid,
     omni_combo,
     omni_segmented,
-    omni_slider,
     omni_switch,
 )
 import panel_configs
@@ -31,8 +38,8 @@ import panel_configs
 
 class GamingPage(Gtk.Box):
     SUBTABS = (
-        ("overlay", "Overlay & Scaling", "叠层与缩放"),
-        ("proton", "Proton & Rules", "兼容层与窗口规则"),
+        ("overlay", "HUD & GameMode", "叠层与调度守护"),
+        ("proton", "Compatibility & Rules", "兼容层与窗口规则"),
         ("waydroid", "Waydroid", "Waydroid 安卓容器"),
     )
 
@@ -73,48 +80,33 @@ class GamingPage(Gtk.Box):
         self._installed_pkgs = None
         self._populate_tabs()
 
-    def _update_launch_preview(self, *_args):
-        lbl = getattr(self, "launch_preview_lbl", None)
-        if lbl is not None:
-            lbl.set_text(gaming_backend.launch_command_preview(frontend_state.export_all(), installed_pkgs=self._installed_pkgs))
+    def _copy_text(self, text: str, label: str):
+        self.panel.work(
+            lambda: subprocess.run(
+                ["wl-copy"], input=text, text=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True,
+            ),
+            lambda _: self.panel.feedback(tr("Copied: ", "已复制：") + label),
+            lambda err: self.panel.feedback(str(err), True),
+            commit=True,
+        )
 
     def _build_overlay(self, wide: bool) -> Gtk.Box:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         grid = pack(page, card_grid(wide, 12))
         pkgs = self._installed_pkgs
 
+        # Card 1: Display-only MangoHud visual template (zero fps_limit/vsync/global MANGOHUD override)
         hud = bento_card(
-            tr("GAMEMODE & MANGOHUD", "GameMode 与 MangoHud 叠层"),
-            tr("Configures gamemoderun wrapper, MangoHud.conf metrics, FPS cap, and VSync",
-               "配置 gamemoderun 启动包装、MangoHud.conf 监控指标、帧率上限与垂直同步"),
+            tr("MANGOHUD DISPLAY TEMPLATE", "MangoHud 叠层外观模板"),
+            tr("Sets layout and corner in ~/.config/MangoHud/MangoHud.conf only; enable MangoHud, FPS cap & VSync per game in Steam or Lutris",
+               "仅写入 ~/.config/MangoHud/MangoHud.conf 的显示样式与角落位置；是否启用、限帧与垂直同步请在 Steam / Lutris 单游戏内设置"),
             icon_name="input-gaming-symbolic",
             live=True,
-            requires=("gamemode", "mangohud"),
-            any_of=True,
+            requires=("mangohud",),
             installed_pkgs=pkgs,
             panel=self.panel,
-            config_id="desk.gamemode",
         )
-        r_gm, sw_gm = omni_switch(
-            self.panel, "gaming.gamemode_auto",
-            tr("Wrap games with gamemoderun", "启用 gamemoderun 启动包装"),
-            tr("Adds gamemoderun to ~/.local/bin/selandia-game-run to raise CPU and I/O priority",
-               "在 ~/.local/bin/selandia-game-run 中加入 gamemoderun 以提升调度与 I/O 优先级"),
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(hud, r_gm)
-        self.controls["gaming.gamemode_auto"] = sw_gm
-
-        r_mh, sw_mh = omni_switch(
-            self.panel, "gaming.mangohud_enabled",
-            tr("Enable MangoHud overlay", "启用 MangoHud 性能叠层"),
-            tr("Writes MangoHud.conf and per-game runner flags without global Vulkan injection",
-               "写入 MangoHud.conf 与单游戏运行环境，不注入全局桌面 Vulkan 进程"),
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(hud, r_mh)
-        self.controls["gaming.mangohud_enabled"] = sw_mh
-
         r_pre, pre_btns = omni_segmented(
             self.panel, "gaming.mangohud_preset",
             tr("Overlay layout preset", "叠层显示预设"),
@@ -123,7 +115,7 @@ class GamingPage(Gtk.Box):
                 ("compact", tr("Compact", "精简横条")),
                 ("full", tr("Full Metrics", "完整指标")),
             ],
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
+            installed_pkgs=pkgs,
         )
         pack(hud, r_pre)
         self.controls["gaming.mangohud_preset"] = pre_btns
@@ -137,103 +129,46 @@ class GamingPage(Gtk.Box):
                 ("bottom-left", tr("Bottom Left", "左下角")),
                 ("bottom-right", tr("Bottom Right", "右下角")),
             ],
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
+            installed_pkgs=pkgs,
         )
         pack(hud, r_pos)
         self.controls["gaming.mangohud_position"] = pos_cb
 
-        r_fps, fps_sl = omni_slider(
-            self.panel, "gaming.fps_limit",
-            tr("FPS limit (0 = unlimited)", "帧率上限（0 为不限）"),
-            0, 240, 10, unit=" FPS", on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(hud, r_fps)
-        self.controls["gaming.fps_limit"] = fps_sl
-
-        r_vs, vs_cb = omni_combo(
-            self.panel, "gaming.vsync_mode",
-            tr("VSync mode", "垂直同步模式"),
-            [
-                ("adaptive", tr("Adaptive / VRR", "自适应（VRR）")),
-                ("off", tr("Off / Mailbox (Lowest Latency)", "关闭 / Mailbox（最低延迟）")),
-                ("on", tr("Strict VSync", "强制垂直同步")),
-            ],
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(hud, r_vs)
-        self.controls["gaming.vsync_mode"] = vs_cb
+        pack(hud, wrap_label(
+            tr("Never writes global MANGOHUD=1, fps_limit, or vsync — zero interference with DXVK, Gamescope, or VRR.",
+               "绝不写入全局 MANGOHUD=1、fps_limit 或 vsync，避免干扰游戏内限帧、DXVK、Gamescope 与 VRR。"),
+            "hint",
+        ))
         grid_add(grid, hud)
 
-        gs = bento_card(
-            tr("GAMESCOPE & UPSCALING", "Gamescope 容器与分辨率缩放"),
-            tr("Configures Gamescope wrapper flags (-F upscaler, sharpness, HDR) in selandia-game-run",
-               "在 selandia-game-run 中配置 Gamescope 缩放算法、锐化强度与 HDR 输出参数"),
-            icon_name="video-display-symbolic",
+        # Card 2: Official per-game launch option reference (copy-only, zero global writes)
+        tpl_card = bento_card(
+            tr("PER-GAME LAUNCH TEMPLATES (COPY ONLY)", "官方单游戏启动参数参考（仅复制，不写全局）"),
+            tr("Configure Proton, Gamescope, HDR & Wayland per game inside Steam Properties or Lutris Configure",
+               "Proton 版本、Gamescope、HDR 与 Wayland 驱动应按游戏在 Steam 属性或 Lutris 配置中单独设置"),
+            icon_name="utilities-terminal-symbolic",
             live=True,
-            requires=("gamescope",),
-            installed_pkgs=pkgs,
             panel=self.panel,
         )
-        r_gs, sw_gs = omni_switch(
-            self.panel, "gaming.gamescope_enabled",
-            tr("Launch games inside Gamescope", "通过 Gamescope 启动游戏"),
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(gs, r_gs)
-        self.controls["gaming.gamescope_enabled"] = sw_gs
+        for item in gaming_backend.OFFICIAL_LAUNCH_TEMPLATES:
+            row_box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3), "dep-row")
+            head = Gtk.Box(spacing=6)
+            pack(head, wrap_label(tr(item["title_en"], item["title_zh"]), "control-label"), True)
+            copy_btn = style(Gtk.Button(label=tr("Copy", "复制")), "small-button")
+            copy_btn.connect("clicked", lambda _b, c=item["cmd"]: self._copy_text(c, c))
+            pack(head, copy_btn)
+            pack(row_box, head)
+            cmd_lbl = pack(row_box, wrap_label(item["cmd"], "dep-pkg-name"))
+            cmd_lbl.set_selectable(True)
+            pack(row_box, wrap_label(tr(item["note_en"], item["note_zh"]), "hint"))
+            pack(tpl_card, row_box)
+        grid_add(grid, tpl_card)
 
-        r_up, up_btns = omni_segmented(
-            self.panel, "gaming.gamescope_upscaler",
-            tr("Upscaling filter", "分辨率缩放算法"),
-            [
-                ("xess", "Intel XeSS"),
-                ("fsr", "AMD FSR"),
-                ("nis", "NVIDIA NIS"),
-                ("integer", tr("Integer", "整数点对点")),
-                ("linear", tr("Linear", "线性")),
-            ],
-            tr("Sets SELANDIA_UPSCALER=xess for XeSS titles; passes -F fsr/nis/integer/linear to Gamescope",
-               "选择 XeSS 时导出 SELANDIA_UPSCALER=xess；其余选项对应 Gamescope 的 -F 缩放滤镜"),
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(gs, r_up)
-        self.controls["gaming.gamescope_upscaler"] = up_btns
-
-        r_sh, sh_sl = omni_slider(
-            self.panel, "gaming.gamescope_sharpness",
-            tr("FSR / NIS sharpness", "FSR / NIS 锐化强度"),
-            0, 20, 1, on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(gs, r_sh)
-        self.controls["gaming.gamescope_sharpness"] = sh_sl
-
-        r_hdr, sw_hdr = omni_switch(
-            self.panel, "gaming.gamescope_hdr",
-            tr("Enable HDR output (--hdr-enabled)", "启用 HDR 输出（--hdr-enabled）"),
-            on_change=self._update_launch_preview, installed_pkgs=pkgs,
-        )
-        pack(gs, r_hdr)
-        self.controls["gaming.gamescope_hdr"] = sw_hdr
-
-        # Live Steam / Lutris launch wrapper preview strip
-        wrap_box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "dep-row")
-        pack(wrap_box, wrap_label(tr("Steam / Lutris launch option: selandia-game-run %command%",
-                                     "Steam / Lutris 启动参数：selandia-game-run %command%"), "hint"))
-        self.launch_preview_lbl = pack(wrap_box, wrap_label(
-            gaming_backend.launch_command_preview(frontend_state.export_all(), installed_pkgs=pkgs), "dep-pkg-name",
-        ))
-        self.launch_preview_lbl.set_selectable(True)
-        copy_btn = style(Gtk.Button(label=tr("Copy Steam launch option", "复制 Steam 启动参数")), "small-button")
-        copy_btn.connect("clicked", self._copy_launch_opt)
-        pack(wrap_box, copy_btn)
-        pack(gs, wrap_box)
-        grid_add(grid, gs)
-
-        # Structured GameMode Editor (§3.4 item 9)
+        # Card 3: Structured GameMode daemon policy editor (~/.config/gamemode.ini)
         gm_card = bento_card(
-            tr("GAMEMODE CONFIG (~/.config/gamemode.ini)", "GameMode 配置（~/.config/gamemode.ini）"),
-            tr("Edits renice, I/O priority, softrealtime, and governors while preserving Selandia [custom] hooks",
-               "编辑进程优先级、I/O 优先级、软实时与调频器，保留受管的 [custom] 启停钩子"),
+            tr("GAMEMODE DAEMON POLICY (~/.config/gamemode.ini)", "GameMode 守护策略（~/.config/gamemode.ini）"),
+            tr("Configures gamemoded CPU/I/O priority and governors when a game opts in via gamemoderun",
+               "配置 gamemoded 的进程/I/O 优先级与调频策略，仅在游戏通过 gamemoderun 主动接入时生效"),
             icon_name="preferences-system-symbolic",
             live=True,
             requires=("gamemode",),
@@ -311,24 +246,35 @@ class GamingPage(Gtk.Box):
         rendered = config_structured.gamemode_render(data, orig_text=self._gm_orig_text)
         panel_configs.open_config(self.panel, "desk.gamemode", show_diff=True, proposed_text=rendered)
 
-    def _copy_launch_opt(self, *_args):
-        cmd = "selandia-game-run %command%"
-        self.panel.work(
-            lambda: subprocess.run(["wl-copy"], input=cmd, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True),
-            lambda _: self.panel.feedback(tr("Copied: selandia-game-run %command%", "已复制：selandia-game-run %command%")),
-            lambda err: self.panel.feedback(str(err), True),
-            commit=True,
-        )
-
     def _build_proton(self, wide: bool) -> Gtk.Box:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         grid = pack(page, card_grid(wide, 12))
         pkgs = self._installed_pkgs
 
+        # Card 1: Read-only Compatibility & Host Runtime Readiness Diagnostics
+        diag_card = bento_card(
+            tr("COMPATIBILITY RUNTIME DIAGNOSTICS (READ-ONLY)", "兼容层与系统运行栈检测（只读）"),
+            tr("Verifies kernel NTSync, Vulkan multilib, Gamescope WSI, and zero conflicting global env overrides",
+               "检测内核 NTSync、32/64 位 Vulkan 驱动、Gamescope 合成图层及是否存在冲突的全局环境变量"),
+            icon_name="security-high-symbolic",
+            live=True,
+            panel=self.panel,
+        )
+        self.diag_rows = pack(diag_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
+        diag_btns = pack(diag_card, Gtk.Box(spacing=8))
+        diag_ref = style(Gtk.Button(label=tr("Refresh", "重新检测")), "small-button")
+        diag_ref.connect("clicked", lambda _: self._load_runtime_diagnostics())
+        pack(diag_btns, diag_ref)
+        self.clean_global_btn = style(Gtk.Button(label=tr("Clean legacy global overrides", "清理旧版全局覆盖项")), "small-button")
+        self.clean_global_btn.connect("clicked", lambda _: self._clean_legacy_globals())
+        pack(diag_btns, self.clean_global_btn)
+        grid_add(grid, diag_card)
+
+        # Card 2: Game Launchers & Compatibility Managers
         launchers = bento_card(
-            tr("GAME LAUNCHERS & TOOLS", "已检测到的游戏平台与工具"),
-            tr("Checks installation status and launches Steam, Lutris, or ProtonPlus",
-               "检测本机 Steam、Lutris 与 ProtonPlus 安装状态并提供快捷启动"),
+            tr("GAME PLATFORMS & RUNNER MANAGERS", "游戏平台与兼容层管理工具"),
+            tr("Configure Proton/Wine versions and per-game launch options directly inside Steam, Lutris, or ProtonPlus",
+               "直接在 Steam、Lutris 或 ProtonPlus 内管理各游戏的兼容层版本与启动参数，互不干扰"),
             icon_name="applications-games-symbolic", live=True, panel=self.panel,
         )
         for name, pkg, cmd in (("Steam", "steam", "steam"), ("Lutris", "lutris", "lutris"), ("ProtonPlus", "protonplus", "protonplus")):
@@ -343,33 +289,11 @@ class GamingPage(Gtk.Box):
             ))
         grid_add(grid, launchers)
 
-        wine = bento_card(
-            tr("PROTON / WINE ENVIRONMENT FLAGS", "Proton / Wine 环境变量"),
-            tr("Writes session flags to ~/.config/environment.d/92-selandia-gaming.conf and per-game flags to gaming-runner.env",
-               "写入会话级 92-selandia-gaming.conf 与单游戏 gaming-runner.env 环境变量"),
-            icon_name="preferences-system-symbolic",
-            live=True,
-            requires=("steam", "lutris", "wine"),
-            any_of=True,
-            installed_pkgs=pkgs,
-            panel=self.panel,
-        )
-        pack(wine, omni_switch(self.panel, "gaming.wayland_driver", tr("Native Wayland Wine driver", "启用 Wine / Proton 原生 Wayland 驱动"),
-                               tr("Sets PROTON_ENABLE_WAYLAND=1 in gaming-runner.env to bypass XWayland", "在 gaming-runner.env 中写入 PROTON_ENABLE_WAYLAND=1，跳过 XWayland"),
-                               on_change=self._update_launch_preview, installed_pkgs=pkgs)[0])
-        pack(wine, omni_switch(self.panel, "gaming.ntsync", tr("Kernel NTSync support (PROTON_USE_NTSYNC=1)", "启用内核 NTSync 同步（PROTON_USE_NTSYNC=1）"),
-                               on_change=self._update_launch_preview, installed_pkgs=pkgs)[0])
-        pack(wine, omni_switch(self.panel, "gaming.dxvk_async", tr("DXVK async shader compilation (DXVK_ASYNC=1)", "启用 DXVK 异步着色器编译（DXVK_ASYNC=1）"),
-                               on_change=self._update_launch_preview, installed_pkgs=pkgs)[0])
-        pack(wine, omni_switch(self.panel, "gaming.shader_precache", tr("Mesa Vulkan shader cache", "启用 Vulkan 着色器磁盘缓存"),
-                               on_change=self._update_launch_preview, installed_pkgs=pkgs)[0])
-        grid_add(grid, wine)
-
-        # Structured Niri window-rules-games.kdl editor (§3.4 item 7)
+        # Card 3: Structured Niri window-rules-games.kdl editor
         rules_card = bento_card(
             tr("NIRI GAME WINDOW RULES (conf/window-rules-games.kdl)", "Niri 游戏窗口规则（window-rules-games.kdl）"),
-            tr("Manages per-rule fullscreen, floating, and VRR flags with diff review and niri validate",
-               "管理游戏窗口的全屏、浮动与 VRR 规则，保存前经差异对比与配置校验"),
+            tr("Compositor-level per-game fullscreen, floating, and VRR rules (with diff review and niri validate)",
+               "合成器级逐游戏全屏、浮动与 VRR 规则（Steam/Lutris 无法替代，保存前自动校验并热重载）"),
             icon_name="preferences-system-windows-symbolic",
             live=True,
             requires=("niri",),
@@ -400,8 +324,70 @@ class GamingPage(Gtk.Box):
         pack(opts_row, add_btn)
         pack(rules_card, add_box)
         grid_add(grid, rules_card, full_width=True)
+
+        self._load_runtime_diagnostics()
         self._load_game_rules()
         return page
+
+    def _load_runtime_diagnostics(self):
+        diag = gaming_backend.read_runtime_diagnostics(installed_pkgs=self._installed_pkgs)
+        for ch in self.diag_rows.get_children():
+            ch.destroy()
+        hyg = diag["hygiene"]
+        rows = (
+            (
+                tr("Kernel NTSync (/dev/ntsync)", "内核 NTSync（/dev/ntsync）"),
+                (tr("Ready", "就绪") + f" · {diag['kernel_release']}") if diag["ntsync_ready"] else tr("Unavailable", "不可用"),
+                "ok" if diag["ntsync_ready"] else "warn",
+            ),
+            (
+                tr("Vulkan ICD & 32-bit Multilib", "Vulkan 驱动与 32 位 Multilib"),
+                tr("64 + 32-bit ready", "64/32 位齐全") if (diag["vulkan_icds"] and diag["lib32_vulkan"]) else (
+                    tr("64-bit only", "仅 64 位") if diag["vulkan_icds"] else tr("Missing", "缺失")
+                ),
+                "ok" if (diag["vulkan_icds"] and diag["lib32_vulkan"]) else "warn",
+            ),
+            (
+                tr("Gamescope & WSI Layer", "Gamescope 与 WSI 图层"),
+                tr("Ready", "就绪") if (diag["gamescope_ready"] and diag["gamescope_wsi"]) else tr("Not installed", "未安装"),
+                "ok" if (diag["gamescope_ready"] and diag["gamescope_wsi"]) else "info",
+            ),
+            (
+                tr("GameMode (64/32-bit) & MangoApp", "GameMode 与 MangoApp"),
+                " · ".join([
+                    "GameMode" if diag["gamemode_ready"] else "No GameMode",
+                    "lib32" if diag["lib32_gamemode"] else "no-lib32",
+                    "mangoapp" if diag["mangoapp_ready"] else "no-mangoapp",
+                ]),
+                "ok" if (diag["gamemode_ready"] and diag["lib32_gamemode"]) else "info",
+            ),
+            (
+                tr("Global Session Isolation", "全局会话环境洁净度"),
+                tr("Clean (no conflicting global overrides)", "洁净（无冲突全局覆盖）") if hyg["clean"] else tr(
+                    f"Legacy overrides found ({len(hyg['stale_files']) + len(hyg['polluted_vars']) + int(hyg['mangohud_timing_override'])})",
+                    f"检测到旧版全局覆盖（{len(hyg['stale_files']) + len(hyg['polluted_vars']) + int(hyg['mangohud_timing_override'])} 项）",
+                ),
+                "ok" if hyg["clean"] else "warn",
+            ),
+        )
+        for title, badge_txt, kind in rows:
+            pack(self.diag_rows, data_row(wrap_label(title, "control-label"), status_badge(badge_txt, kind)))
+        self.clean_global_btn.set_sensitive(not hyg["clean"])
+        self.diag_rows.show_all()
+
+    def _clean_legacy_globals(self):
+        def op():
+            return gaming_backend.clean_legacy_global_overrides()
+
+        def done(res):
+            n = len(res["removed_files"]) + len(res["unset_vars"]) + int(res["stripped_mangohud_timing"])
+            self.panel.feedback(
+                tr(f"Cleaned {n} legacy global gaming override(s)", f"已清理 {n} 项旧版全局游戏覆盖配置")
+                if n else tr("Global environment is already clean", "全局游戏环境已保持洁净")
+            )
+            self._load_runtime_diagnostics()
+
+        self.panel.work(op, done, lambda err: self.panel.feedback(str(err), True), commit=True)
 
     def _load_game_rules(self):
         raw = cfg_backend.read_config("niri.games").get("content", "")
@@ -466,8 +452,8 @@ class GamingPage(Gtk.Box):
 
         wd = bento_card(
             tr("WAYDROID CONTAINER", "Waydroid 安卓容器"),
-            tr("Configures Waydroid multi-window property, clipboard sync check, and session controls",
-               "配置 Waydroid 多窗口属性、剪贴板同步状态与容器会话启停"),
+            tr("Configures Waydroid host multi-window property, clipboard sync check, and session controls",
+               "配置 Waydroid 宿主机多窗口属性、剪贴板同步状态与容器会话启停"),
             icon_name="phone-symbolic",
             live=True,
             requires=("waydroid",),
@@ -479,9 +465,11 @@ class GamingPage(Gtk.Box):
                                   installed_pkgs=pkgs)
         pack(wd, r_mw)
         self.controls["gaming.waydroid_multiwindow"] = sw_mw
-        pack(wd, omni_switch(self.panel, "gaming.waydroid_clipboard",
-                             tr("Clipboard sync (python-pyclip + wl-clipboard)", "与容器共享剪贴板（需 python-pyclip）"),
-                             installed_pkgs=pkgs)[0])
+        r_cb, sw_cb = omni_switch(self.panel, "gaming.waydroid_clipboard",
+                                  tr("Clipboard sync (python-pyclip + wl-clipboard)", "与容器共享剪贴板（需 python-pyclip）"),
+                                  installed_pkgs=pkgs)
+        pack(wd, r_cb)
+        self.controls["gaming.waydroid_clipboard"] = sw_cb
         pack(wd, omni_action_grid([
             (tr("Start Waydroid UI", "启动 Waydroid 界面"), "media-playback-start-symbolic",
              lambda: self.panel.launch_external(["waydroid", "show-full-ui"]), ("waydroid",)),
@@ -499,6 +487,6 @@ class GamingPage(Gtk.Box):
         self.subtabs.cycle(delta)
 
     def refresh(self):
-        self._update_launch_preview()
         self._load_gamemode_structured()
+        self._load_runtime_diagnostics()
         self._load_game_rules()

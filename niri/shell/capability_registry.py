@@ -107,21 +107,9 @@ _REGISTRY_LIST: tuple[Capability, ...] = (
     _cap("perf.earlyoom_enabled", True, requires=("earlyoom",), wired=True),
     _cap("perf.swappiness", 180, wired=True),
 
-    # --- Gaming & Emulation (panel_gaming.py) ---
-    _cap("gaming.gamemode_auto", False, requires=("gamemode",), wired=True),
-    _cap("gaming.mangohud_enabled", False, requires=("mangohud",), wired=True),
+    # --- Gaming & Compatibility Layer (panel_gaming.py — least-change desktop/host scope only) ---
     _cap("gaming.mangohud_preset", "compact", requires=("mangohud",), wired=True),
     _cap("gaming.mangohud_position", "top-left", requires=("mangohud",), wired=True),
-    _cap("gaming.fps_limit", 0, requires=("mangohud", "gamescope"), any_of=True, wired=True),
-    _cap("gaming.vsync_mode", "adaptive", requires=("mangohud",), wired=True),
-    _cap("gaming.gamescope_enabled", False, requires=("gamescope",), wired=True),
-    _cap("gaming.gamescope_upscaler", "xess", requires=("gamescope",), wired=True),
-    _cap("gaming.gamescope_sharpness", 5, requires=("gamescope",), wired=True),
-    _cap("gaming.gamescope_hdr", False, requires=("gamescope",), wired=True),
-    _cap("gaming.wayland_driver", False, requires=("steam", "lutris", "wine"), any_of=True, wired=True),
-    _cap("gaming.ntsync", False, requires=("steam", "lutris", "wine"), any_of=True, wired=True),
-    _cap("gaming.dxvk_async", False, requires=("steam", "lutris", "wine"), any_of=True, wired=True),
-    _cap("gaming.shader_precache", False, requires=("steam", "lutris", "wine"), any_of=True, wired=True),
     _cap("gaming.waydroid_multiwindow", False, requires=("waydroid",), wired=True),
     _cap("gaming.waydroid_clipboard", False, requires=("waydroid",), wired=True),
 
@@ -215,7 +203,6 @@ _EXPLICIT_BINDINGS: dict[str, str | None] = {
     "perf.scx_scheduler": "sys.scx",
     "perf.earlyoom_enabled": "sys.earlyoom",
     "perf.swappiness": "sys.sysctl_zram",
-    "gaming.gamemode_auto": "desk.gamemode",
     "net.proxy_mode": "desk.proxy",
     "net.proxy_http": "desk.proxy",
     "net.proxy_socks": "desk.proxy",
@@ -386,17 +373,19 @@ def _apply_value_inner(key: str, value, *, prev, installed_pkgs: set[str] | None
             frontend_state.set_value(key, prev)
         return ok, msg
 
-    # 2. Gaming & Waydroid
+    # 2. Gaming & Waydroid (strictly display-only MangoHud template + Waydroid host integration)
     if key == "gaming.waydroid_multiwindow":
         import gaming_backend
         return gaming_backend.set_waydroid_multiwindow(bool(value))
     if key == "gaming.waydroid_clipboard":
         import gaming_backend
         return gaming_backend.set_waydroid_clipboard(bool(value))
-    if key.startswith("gaming."):
+    if key in ("gaming.mangohud_preset", "gaming.mangohud_position"):
         import gaming_backend
-        res = gaming_backend.apply_gaming_state(frontend_state.export_all(), installed_pkgs=installed_pkgs)
-        return True, tr("Updated gaming runtime config", "已同步游戏运行配置") + f" ({res['preview']})"
+        ok = gaming_backend.sync_mangohud_config(frontend_state.export_all(), installed_pkgs=installed_pkgs)
+        if not ok:
+            return False, tr("MangoHud is not installed", "未安装 MangoHud")
+        return True, tr("Updated MangoHud display style (MangoHud.conf)", "已更新 MangoHud 叠层外观模板（MangoHud.conf）")
 
     # 3. Network, VPN & Proxy
     if key == "net.metered":

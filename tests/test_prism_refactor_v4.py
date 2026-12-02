@@ -96,7 +96,7 @@ class PrismArchitectureV4Tests(unittest.TestCase):
         unwired = [k for k, s in capability_registry.CAPABILITIES.items() if not s.wired]
         self.assertEqual(unwired, [])
         self.assertEqual(set(capability_registry.CAPABILITIES), set(frontend_state.DEFAULTS))
-        self.assertGreaterEqual(len(capability_registry.CAPABILITIES), 70)
+        self.assertGreaterEqual(len(capability_registry.CAPABILITIES), 60)
 
     def test_dynamic_workload_detection_and_hysteresis_controller(self):
         self.assertEqual(
@@ -312,17 +312,17 @@ class PrismArchitectureV4Tests(unittest.TestCase):
                 pass
 
         with patch.object(capability_registry.shutil, "which", return_value=None):
-            row, sw = omni_ui.omni_switch(_MiniPanel(), "gaming.mangohud_enabled", "MangoHud", installed_pkgs=set())
+            row, sw = omni_ui.omni_switch(_MiniPanel(), "gaming.waydroid_multiwindow", "Waydroid", installed_pkgs=set())
             self.addCleanup(row.destroy)
             self.assertFalse(sw.get_sensitive())
-            # Walk children to verify an inline Gtk.Button for installing mangohud is present
+            # Walk children to verify an inline Gtk.Button for installing waydroid is present
             def _find_buttons(w):
                 out = [w] if isinstance(w, Gtk.Button) else []
                 if isinstance(w, Gtk.Container):
                     for c in w.get_children():
                         out.extend(_find_buttons(c))
                 return out
-            install_btns = [b for b in _find_buttons(row) if "mangohud" in (b.get_label() or "")]
+            install_btns = [b for b in _find_buttons(row) if "waydroid" in (b.get_label() or "")]
             self.assertEqual(len(install_btns), 1)
             self.assertTrue(install_btns[0].get_sensitive())
 

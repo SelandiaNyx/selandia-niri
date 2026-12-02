@@ -10,7 +10,7 @@ PAGES = (
     ("performance", "Performance & Tuning", "性能与调优", "speedometer-symbolic", "性能",
      "performance profile eco balanced gaming cpu governor epp hwp scx sched_ext gpu drm xe sensors zram swappiness earlyoom 性能 调优 节能 平衡 高性能 调度 显卡 传感器 内存"),
     ("gaming", "Gaming & Compatibility", "游戏与兼容层", "input-gaming-symbolic", "性能",
-     "gaming gamemode mangohud fps overlay gamescope fsr xess nis proton wine steam lutris waydroid android window rules 游戏 帧率 叠加 缩放 兼容层 安卓 窗口规则"),
+     "gaming gamemode mangohud fps overlay gamescope mangoapp proton wine steam lutris ntsync vulkan waydroid android window rules launch template 游戏 帧率 叠加 调度 兼容层 诊断 启动参数 安卓 窗口规则"),
     # 3. Connectivity
     ("network", "Network, VPN & Proxy", "网络、VPN 与代理", "network-wireless-symbolic", "连接",
      "wifi ethernet hotspot tailscale vpn proxy dns ipv6 ip ssid scan connect password saved profiles 无线 有线 扫描 热点 代理 隧道 连接 密码"),
@@ -67,7 +67,7 @@ PAGE_KEYS = tuple(item[0] for item in PAGES)
 PAGE_SUBTITLES: dict[str, tuple[str, str]] = {
     "quick": ("Performance mode, quick toggles, media playback, live metrics, and common actions", "性能模式、常用开关、媒体播放、实时状态与快捷操作"),
     "performance": ("Power profiles, automatic game mode, CPU frequency, sched_ext, GPU sensors, ZRAM, and EarlyOOM", "性能档位、自动游戏切换、CPU 频率与 sched_ext、显卡传感器、ZRAM 与 EarlyOOM"),
-    "gaming": ("MangoHud overlay, Gamescope upscaling, GameMode, Steam/Proton launchers, window rules, and Waydroid", "MangoHud 帧率叠加、Gamescope 缩放、GameMode、Steam/Proton 启动器、游戏窗口规则与 Waydroid"),
+    "gaming": ("MangoHud visual template, official launch templates, GameMode policy, compatibility diagnostics, Niri rules, and Waydroid", "MangoHud 视觉模板、官方启动参数模板、GameMode 守护策略、兼容层诊断、Niri 游戏规则与 Waydroid"),
     "network": ("Wi-Fi, hotspot, active and saved profiles, Tailscale VPN, session proxy, and DNS/IPv6", "Wi-Fi、热点、活动与已保存连接、Tailscale 组网、会话代理及 DNS/IPv6"),
     "bluetooth": ("Bluetooth adapter power, paired devices, nearby scan, visibility, and boot policy", "蓝牙适配器开关、已配对设备、附近设备扫描、可见性与开机策略"),
     "remote": ("Sunshine streaming, OpenSSH server, Syncthing sync, Rclone cloud remotes, Scrcpy, and ADB", "Sunshine 串流、OpenSSH 远程登录、Syncthing 同步、Rclone 网盘、Scrcpy 投屏与 ADB"),
@@ -129,8 +129,8 @@ SETTING_INDEX = (
     ("CPU Frequency, HWP & sched_ext", "CPU 频率能效与 sched_ext 调度器", "performance", "cpu", "cpu governor schedutil performance epp hwp scx sched_ext 调度 频率"),
     ("Discrete GPU Sensors (DRM / xe)", "独立显卡传感器（DRM / xe）", "performance", "gpu", "gpu drm xe thermal power sensors vram 显卡 温度 传感器"),
     ("ZRAM, Swappiness & EarlyOOM", "ZRAM 压缩内存、Swappiness 与 EarlyOOM", "performance", "memory", "zram swap swappiness earlyoom oom 内存 交换 防卡死"),
-    ("GameMode, MangoHud & Gamescope", "GameMode、MangoHud 帧率叠加与 Gamescope 缩放", "gaming", "overlay", "gamemode mangohud fps gamescope fsr xess nis hdr 帧率 游戏 叠加 缩放"),
-    ("Steam, Proton, Wine & Game Rules", "Steam、Proton/Wine 兼容层与游戏窗口规则", "gaming", "proton", "steam lutris proton wine dxvk window rule 兼容层 窗口规则"),
+    ("MangoHud Visual Template, Launch Templates & GameMode", "MangoHud 视觉模板、官方启动参数与 GameMode 守护策略", "gaming", "overlay", "gamemode mangohud fps overlay gamescope mangoapp launch template 帧率 游戏 叠加 调度 启动参数"),
+    ("Compatibility Diagnostics, Launchers & Niri Game Rules", "兼容层诊断、游戏平台与 Niri 游戏窗口规则", "gaming", "proton", "steam lutris proton wine ntsync vulkan gamescope diagnostics window rule 兼容层 诊断 窗口规则"),
     ("Waydroid Android Container", "Waydroid 安卓容器", "gaming", "waydroid", "waydroid android container 安卓 容器"),
     ("Wi-Fi Scan, Connect & Hotspot", "扫描连接 Wi-Fi 与个人热点", "network", "lan", "wifi ssid scan password wireless hotspot 无线 扫描 热点 连接"),
     ("Tailscale Mesh VPN", "Tailscale 异地组网 VPN", "network", "vpn", "vpn tailscale mesh exit node 隧道 组网"),

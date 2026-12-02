@@ -155,7 +155,7 @@ class LiveProbeUnitTests(unittest.TestCase):
 
     def test_capability_bindings_complete_and_mirror_throttled(self):
         self.assertEqual(set(capability_registry.BINDINGS), set(capability_registry.CAPABILITIES))
-        self.assertEqual(len(capability_registry.CAPABILITIES), 75)
+        self.assertEqual(len(capability_registry.CAPABILITIES), 63)
         self.assertEqual(capability_registry.BINDINGS["perf.swappiness"], "sys.sysctl_zram")
         self.assertEqual(capability_registry.BINDINGS["perf.scx_scheduler"], "sys.scx")
         self.assertEqual(capability_registry.BINDINGS["sound.pw_quantum"], "desk.pipewire")
@@ -378,24 +378,37 @@ class LiveProbeUnitTests(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertTrue(any(c[0] == "dbus-update-activation-environment" for c in cmds))
 
-    def test_gaming_env_keeps_proton_wayland_out_of_global_environment_d(self):
+    def test_gaming_display_only_mangohud_never_pollutes_global_env_or_lutris(self):
         import gaming_backend
         with tempfile.TemporaryDirectory(prefix="selandia-gaming-env-") as tmp:
             cfg = Path(tmp) / "cfg"
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg)}), \
-                 patch.object(gaming_backend, "_sync_systemd_user_env"), \
-                 patch.object(gaming_backend, "_unset_systemd_user_env") as unset_mock, \
-                 patch.object(gaming_backend, "_sync_lutris_mangohud"):
-                state = {"gaming.wayland_driver": True, "gaming.ntsync": True, "gaming.shader_precache": True}
-                gaming_backend.sync_gaming_environment(state, installed_pkgs={"steam"})
-                global_conf = (cfg / "environment.d/92-selandia-gaming.conf").read_text(encoding="utf-8")
-                runner_env = (cfg / "selandia-niri/gaming-runner.env").read_text(encoding="utf-8")
-                self.assertNotIn("PROTON_ENABLE_WAYLAND", global_conf)
-                self.assertIn("PROTON_ENABLE_WAYLAND=1", runner_env)
-                self.assertIn("PROTON_ENABLE_WAYLAND", unset_mock.call_args.args[0])
+            data_dir = Path(tmp) / "local/share"
+            lutris_sys = data_dir / "lutris/system.yml"
+            lutris_sys.parent.mkdir(parents=True)
+            lutris_orig = "system:\n  gpu: card0\n"
+            lutris_sys.write_text(lutris_orig, encoding="utf-8")
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg), "XDG_DATA_HOME": str(data_dir)}):
+                state = {
+                    "gaming.mangohud_preset": "full",
+                    "gaming.mangohud_position": "bottom-right",
+                }
+                ok = gaming_backend.sync_mangohud_config(state, installed_pkgs={"mangohud"})
+                self.assertTrue(ok)
+                mh_text = gaming_backend.mangohud_conf_path().read_text(encoding="utf-8")
+                directives = [ln.strip() for ln in mh_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                self.assertIn("full", directives)
+                self.assertIn("position=bottom-right", directives)
+                self.assertFalse(any(d.startswith(("fps_limit", "vsync")) for d in directives))
+                # Least-change policy: never generate global session env files, wrapper scripts, or Lutris overrides.
+                self.assertFalse(gaming_backend.legacy_global_env_path().exists())
+                self.assertFalse(gaming_backend.legacy_runner_env_path().exists())
+                self.assertFalse(gaming_backend.legacy_runner_script_path().exists())
+                self.assertEqual(lutris_sys.read_text(encoding="utf-8"), lutris_orig)
                 probed = gaming_backend.read_applied_state()
-                self.assertEqual(probed["gaming.wayland_driver"]["source"], "gaming-runner.env")
-                self.assertTrue(probed["gaming.wayland_driver"]["value"])
+                self.assertEqual(probed["gaming.mangohud_preset"]["value"], "full")
+                self.assertEqual(probed["gaming.mangohud_preset"]["sync"], "live")
+                self.assertEqual(probed["gaming.mangohud_position"]["value"], "bottom-right")
+                self.assertTrue(gaming_backend.audit_global_conflicts(session_env={})["clean"])
 
     def test_validate_and_reload_niri_stages_without_touching_live_file_on_error(self):
         with tempfile.TemporaryDirectory(prefix="selandia-stage-niri-") as tmp:
@@ -477,39 +490,70 @@ class LiveProbeUnitTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(live_probe._DDC_CACHE, (0.0, None))
 
-    def test_gaming_gamemode_and_gamescope_suboptions_roundtrip_without_snapback(self):
+    def test_gaming_audit_and_cleanup_removes_legacy_global_overrides_safely(self):
         import gaming_backend
-        with tempfile.TemporaryDirectory(prefix="selandia-gaming-rt-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="selandia-gaming-clean-") as tmp:
             cfg = Path(tmp) / "cfg"
-            home = Path(tmp) / "home"
-            home.mkdir()
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg), "HOME": str(home)}), \
-                 patch.object(gaming_backend, "_sync_systemd_user_env"), \
-                 patch.object(gaming_backend, "_unset_systemd_user_env"), \
-                 patch.object(gaming_backend, "_sync_lutris_mangohud"):
-                state = {
-                    "gaming.gamemode_auto": True,
-                    "gaming.gamescope_enabled": False,
-                    "gaming.gamescope_upscaler": "fsr",
-                    "gaming.gamescope_sharpness": 14,
-                    "gaming.gamescope_hdr": True,
-                    "gaming.fps_limit": 120,
-                }
-                gaming_backend.apply_gaming_state(state, installed_pkgs={"gamemode", "gamescope"})
-                probed = gaming_backend.read_applied_state()
-                self.assertTrue(probed["gaming.gamemode_auto"]["value"])
-                self.assertEqual(probed["gaming.gamemode_auto"]["sync"], "live")
-                self.assertEqual(probed["gaming.gamescope_upscaler"]["value"], "fsr")
-                self.assertEqual(probed["gaming.gamescope_sharpness"]["value"], 14)
-                self.assertTrue(probed["gaming.gamescope_hdr"]["value"])
-                self.assertEqual(probed["gaming.fps_limit"]["value"], 120)
+            data_dir = Path(tmp) / "local/share"
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg), "XDG_DATA_HOME": str(data_dir)}):
+                for p, content in (
+                    (gaming_backend.legacy_global_env_path(), "PROTON_USE_NTSYNC=1\nSELANDIA_UPSCALER=fsr\n"),
+                    (gaming_backend.legacy_runner_env_path(), "MANGOHUD=1\n"),
+                    (gaming_backend.legacy_runner_script_path(), "#!/usr/bin/env bash\n"),
+                ):
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(content, encoding="utf-8")
+                mh = gaming_backend.mangohud_conf_path()
+                mh.parent.mkdir(parents=True, exist_ok=True)
+                mh.write_text(
+                    "# Managed by Selandia Control Center (Gaming)\nfull\nposition=top-left\nvsync=2\nfps_limit=120\n",
+                    encoding="utf-8",
+                )
 
-                # Toggling gamemode_auto OFF must read back False from selandia-game-run
-                state["gaming.gamemode_auto"] = False
-                gaming_backend.apply_gaming_state(state, installed_pkgs={"gamemode", "gamescope"})
-                probed2 = gaming_backend.read_applied_state()
-                self.assertFalse(probed2["gaming.gamemode_auto"]["value"])
-                self.assertEqual(probed2["gaming.gamemode_auto"]["sync"], "live")
+                dirty = gaming_backend.audit_global_conflicts(
+                    session_env={"PROTON_USE_NTSYNC": "1", "SELANDIA_UPSCALER": "fsr"}
+                )
+                self.assertFalse(dirty["clean"])
+                self.assertEqual(len(dirty["stale_files"]), 3)
+                self.assertEqual(dirty["polluted_vars"], ["PROTON_USE_NTSYNC", "SELANDIA_UPSCALER"])
+                self.assertTrue(dirty["mangohud_timing_override"])
+
+                calls: list[list[str]] = []
+                env_state = {"PROTON_USE_NTSYNC": "1", "SELANDIA_UPSCALER": "fsr"}
+
+                def fake_run(cmd, **_kw):
+                    calls.append(list(cmd))
+                    if cmd[:3] == ["systemctl", "--user", "unset-environment"]:
+                        for var in cmd[3:]:
+                            env_state.pop(var, None)
+                    return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+                with patch.object(gaming_backend.shutil, "which", return_value="/usr/bin/systemctl"), \
+                     patch.object(gaming_backend, "_systemd_user_env", side_effect=lambda: dict(env_state)), \
+                     patch.object(gaming_backend.subprocess, "run", side_effect=fake_run):
+                    res = gaming_backend.clean_legacy_global_overrides(touch_systemd=True)
+
+                self.assertEqual(len(res["removed_files"]), 3)
+                self.assertEqual(res["unset_vars"], ["PROTON_USE_NTSYNC", "SELANDIA_UPSCALER"])
+                self.assertTrue(res["stripped_mangohud_timing"])
+                self.assertTrue(res["audit"]["clean"])
+                cleaned_mh = mh.read_text(encoding="utf-8")
+                self.assertIn("position=top-left", cleaned_mh)
+                self.assertNotIn("vsync=", cleaned_mh)
+                self.assertNotIn("fps_limit=", cleaned_mh)
+                self.assertIn(["systemctl", "--user", "daemon-reload"], calls)
+                self.assertIn(["systemctl", "--user", "unset-environment", "PROTON_USE_NTSYNC", "SELANDIA_UPSCALER"], calls)
+                self.assertLess(
+                    calls.index(["systemctl", "--user", "daemon-reload"]),
+                    calls.index(["systemctl", "--user", "unset-environment", "PROTON_USE_NTSYNC", "SELANDIA_UPSCALER"]),
+                )
+
+                # User-authored MangoHud.conf (without Selandia header) must be audited but NEVER overwritten.
+                mh.write_text("# My custom hand-written config\nfps_limit=90\n", encoding="utf-8")
+                res_custom = gaming_backend.clean_legacy_global_overrides(touch_systemd=False)
+                self.assertFalse(res_custom["stripped_mangohud_timing"])
+                self.assertTrue(res_custom["audit"]["mangohud_timing_override"])
+                self.assertIn("fps_limit=90", mh.read_text(encoding="utf-8"))
 
     def test_night_light_and_component_preferences_enforce_0600_mode(self):
         import night_light, component_preferences
