@@ -8,7 +8,7 @@ import time
 
 DEFAULTS = {"muted": False, "volume": 50}
 _STREAM_STATE_KEYS = {
-    "video": ("Output/Audio:application.name:mpv",),
+    "video": ("Output/Audio:application.id:mpv", "Output/Audio:application.name:mpv"),
     "scene": ("Output/Audio:application.name:linux-wallpaperengine",),
     "web": ("Output/Audio:application.name:linux-wallpaperengine",),
 }

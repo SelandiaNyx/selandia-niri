@@ -157,16 +157,21 @@ class QuickControlsPage:
         self.set_tile("idle", power.get("available", False), power.get("awake", False),
                       power.get("label", tr("Unavailable", "不可用")))
         self.tiles["idle"][0].set_tooltip_text(power.get("detail", ""))
+        import performance_backend as perf_backend
+        volume_max = perf_backend.audio_volume_max_percent()
         self.updating_scales = True
         for key in ("volume", "microphone"):
             raw = state[key] or ""
             match = re.search(r"Volume:\s*([\d.]+)", raw)
             self.scales[key].set_sensitive(bool(match))
             self.mute_buttons[key].set_sensitive(bool(match))
+            limit = volume_max if key == "volume" else 100
+            if key == "volume":
+                self.scales[key].set_range(0, limit)
             if match:
                 value = round(float(match.group(1)) * 100)
                 if key not in self.scale_timers and key not in self.dragging_scales:
-                    self.scales[key].set_value(min(value, 100))
+                    self.scales[key].set_value(min(value, limit))
                 self.scale_values[key].set_text(f"{value}%")
                 self.mute_buttons[key].set_tooltip_text(tr_legacy("Unmute · 取消静音") if "MUTED" in raw else tr_legacy("Mute · 静音"))
                 context = self.mute_buttons[key].get_style_context()
@@ -320,7 +325,16 @@ class QuickControlsPage:
                 if key not in self.dragging_scales:
                     self.set_brightness(value)
             else:
-                command = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@" if key == "volume" else "@DEFAULT_AUDIO_SOURCE@", f"{value}%"]
+                if key == "volume":
+                    import performance_backend as perf_backend
+                    overamp = perf_backend.read_audio_overamp()
+                    max_pct = int(overamp["max_percent"])
+                    limit = f"{overamp['limit']:.1f}"
+                    clamped = max(0, min(value, max_pct))
+                    command = ["wpctl", "set-volume", "-l", limit, "@DEFAULT_AUDIO_SINK@", f"{clamped}%"]
+                else:
+                    clamped = max(0, min(value, 100))
+                    command = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SOURCE@", f"{clamped}%"]
                 self.action(command)
             return GLib.SOURCE_REMOVE
         source = GLib.timeout_add(180, apply)

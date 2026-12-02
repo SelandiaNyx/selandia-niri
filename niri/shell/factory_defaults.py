@@ -76,8 +76,11 @@ def _tracked_files(base: Path, *, include_displays: bool = False) -> list[tuple[
         ("state_performance", st / "performance.json"),
         ("state_omni", st / "omni_frontend_state.json"),
         ("state_power", st / "power.json"),
+        ("state_audio_overamp", st / "audio_overamp.json"),
+        ("swayidle_managed", base / "swayidle/managed.conf"),
         ("proxy_env", cfg / "environment.d/95-selandia-proxy.conf"),
         ("pipewire_audio", cfg / "pipewire/pipewire.conf.d/90-selandia-audio.conf"),
+        ("pipewire_pulse_audio", cfg / "pipewire/pipewire-pulse.conf.d/90-selandia-pulse.conf"),
     ]
     if include_displays:
         items.append(("niri_display_settings", base / "conf/display-settings.kdl"))
@@ -162,6 +165,17 @@ def _validate_kdl(base: Path) -> tuple[bool, str]:
     return False, (res.stderr or res.stdout).strip()[-240:]
 
 
+def _reset_live_pipewire_metadata() -> None:
+    """Clear forced PipeWire clock overrides back to dynamic defaults (0)."""
+    if os.environ.get("SELANDIA_SKIP_LIVE_RELOAD") == "1" or not shutil.which("pw-metadata"):
+        return
+    for key in ("clock.force-rate", "clock.force-quantum"):
+        subprocess.run(
+            ["pw-metadata", "-n", "settings", "0", key, "0"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+
+
 def _reload_live_desktop(base: Path) -> None:
     if os.environ.get("SELANDIA_SKIP_LIVE_RELOAD") == "1":
         return
@@ -175,6 +189,9 @@ def _reload_live_desktop(base: Path) -> None:
         reload_components.reload_components(full=False, base=base)
     except Exception:
         pass
+    pw_conf = _xdg_config() / "pipewire/pipewire.conf.d/90-selandia-audio.conf"
+    if not pw_conf.is_file():
+        _reset_live_pipewire_metadata()
     try:
         import config_files_backend as cfg_be
         cfg_be.reload_config("desk.pipewire", base=base)
@@ -243,7 +260,7 @@ def _reset_kdl_defaults(base: Path) -> None:
             text = re.sub(r"^\s*zoom\s+[0-9.]+", f"    zoom {DEFAULT_OVERVIEW_ZOOM}", text, count=1, flags=re.MULTILINE)
         _atomic_write(anim, text)
 
-    # 2. windows.kdl -> geometry-corner-radius 18
+    # 2. windows.kdl -> geometry-corner-radius 12
     win = base / "conf/windows.kdl"
     if win.is_file():
         text = win.read_text(encoding="utf-8")
@@ -280,8 +297,11 @@ def load_defaults(*, modules: tuple[str, ...] | list[str] | None = None,
             frontend_state.clear_cache()
             for key, default_val in capability_registry.DEFAULTS.items():
                 frontend_state.set_value(key, default_val)
-            # Clear user session proxy override & reset SwayNC toast timeout
+            # Clear user session proxy/PipeWire/over-amplification overrides & reset SwayNC toast timeout
             (_xdg_config() / "environment.d/95-selandia-proxy.conf").unlink(missing_ok=True)
+            (_xdg_config() / "pipewire/pipewire.conf.d/90-selandia-audio.conf").unlink(missing_ok=True)
+            (_xdg_config() / "pipewire/pipewire-pulse.conf.d/90-selandia-pulse.conf").unlink(missing_ok=True)
+            (_state_dir() / "audio_overamp.json").unlink(missing_ok=True)
             swaync_cfg = root / "swaync/config.json"
             if swaync_cfg.is_file():
                 try:
@@ -301,7 +321,9 @@ def load_defaults(*, modules: tuple[str, ...] | list[str] | None = None,
                 gaming_vrr=True,
                 gaming_low_latency_audio=True,
                 gaming_auto_dnd=True,
+                gaming_mute_wallpaper=True,
                 gaming_pause_wallpaper=False,
+                apply_subsystems=reload_live,
             )
             performance_backend.set_mode("balanced", source="manual",
                                          reason=tr("Default config restored", "已恢复默认配置"),
@@ -339,7 +361,11 @@ def load_defaults(*, modules: tuple[str, ...] | list[str] | None = None,
         if "power" in selected:
             try:
                 import system_settings
-                system_settings.save_power({"lock_minutes": 10, "screen_minutes": 15, "suspend_minutes": 30})
+                system_settings.save_power(
+                    dict(system_settings.DEFAULT_POWER),
+                    base=root,
+                    reload=reload_live,
+                )
             except Exception:
                 pass
             applied.append("power")

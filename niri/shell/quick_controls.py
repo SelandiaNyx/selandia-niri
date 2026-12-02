@@ -353,7 +353,8 @@ def build_overview(panel):
             pack(row, mute)
         else:
             pack(row, icon(image, 16))
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        upper = perf_backend.audio_volume_max_percent() if key == "volume" else 100
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, upper, 1)
         scale.set_draw_value(False)
         scale.set_sensitive(False)
         scale.connect("value-changed", panel.scale_changed, key)

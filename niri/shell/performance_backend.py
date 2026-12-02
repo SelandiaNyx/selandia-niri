@@ -93,6 +93,7 @@ DEFAULT_POLICY = {
     "hw_applied": False,
     "auto_vrr_outputs": [],
     "auto_dnd_restorable": False,
+    "auto_audio_quantum_override": "",
     "subsystems_applied": [],
 }
 
@@ -170,6 +171,99 @@ _NON_GAME_APP_TOKENS = (
 
 def state_path() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "selandia-niri/performance.json"
+
+
+def audio_overamp_path() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "selandia-niri/audio_overamp.json"
+
+
+def read_audio_overamp() -> dict:
+    """Read persisted audio over-amplification state (100% / 1.0 vs 150% / 1.5)."""
+    path = audio_overamp_path()
+    enabled = False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            if "enabled" in data:
+                enabled = bool(data["enabled"])
+            elif isinstance(data.get("max_percent"), (int, float)):
+                enabled = float(data["max_percent"]) > 100
+    except (OSError, ValueError, TypeError):
+        enabled = False
+    return {
+        "enabled": enabled,
+        "max_percent": 150 if enabled else 100,
+        "limit": 1.5 if enabled else 1.0,
+    }
+
+
+def write_audio_overamp(enabled: bool) -> dict:
+    """Persist audio over-amplification cap atomically under XDG_STATE_HOME."""
+    on = bool(enabled)
+    payload = {
+        "enabled": on,
+        "max_percent": 150 if on else 100,
+        "limit": 1.5 if on else 1.0,
+    }
+    path = audio_overamp_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".audio_overamp.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return payload
+
+
+def audio_volume_max_percent() -> int:
+    return int(read_audio_overamp()["max_percent"])
+
+
+def audio_volume_limit() -> float:
+    return float(read_audio_overamp()["limit"])
+
+
+def _pipewire_conf_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "pipewire/pipewire.conf.d/90-selandia-audio.conf"
+
+
+def _pipewire_baseline_quantum() -> str:
+    """Read non-commented default.clock.quantum from 90-selandia-audio.conf, or '0' if absent."""
+    conf = _pipewire_conf_path()
+    if not conf.is_file():
+        return "0"
+    try:
+        for raw in conf.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = re.search(r"\bdefault\.clock\.quantum\s*=\s*(\d+)\b", line)
+            if m:
+                val = int(m.group(1))
+                if 16 <= val <= 8192:
+                    return str(val)
+    except OSError:
+        pass
+    return "0"
+
+
+def active_pipewire_quantum_override() -> dict | None:
+    """Return active temporary gaming/performance PipeWire quantum override metadata, or None."""
+    saved = _load_saved()
+    mode = saved.get("mode", "balanced")
+    enabled = bool(saved.get("gaming_low_latency_audio", True))
+    tracked = str(saved.get("auto_audio_quantum_override") or "").strip()
+    if mode == "gaming" and enabled:
+        return {"mode": "gaming", "quantum": tracked or "256"}
+    if mode == "performance" and enabled:
+        return {"mode": "performance", "quantum": tracked or "512"}
+    if tracked in ("256", "512"):
+        return {"mode": mode, "quantum": tracked}
+    return None
 
 
 def _load_saved() -> dict:
@@ -399,6 +493,30 @@ def _probe_gpu_telemetry() -> dict:
     return best
 
 
+def _parse_bracketed_token(raw: str) -> str:
+    m = re.search(r"\[([^\]]+)\]", raw or "")
+    return m.group(1).strip() if m else ""
+
+
+def _probe_zram(
+    *,
+    swaps_path: str | Path = "/proc/swaps",
+    comp_algo_path: str | Path = "/sys/block/zram0/comp_algorithm",
+) -> tuple[bool, str]:
+    """Verify /dev/zram0 is an active swap in /proc/swaps and read its active compression algorithm."""
+    zram_active = False
+    swaps_text = _read_sysfs(swaps_path)
+    for idx, line in enumerate(swaps_text.splitlines()):
+        if idx == 0 and line.lstrip().startswith("Filename"):
+            continue
+        parts = line.split()
+        if parts and parts[0] == "/dev/zram0":
+            zram_active = True
+            break
+    zram_algorithm = _parse_bracketed_token(_read_sysfs(comp_algo_path)) if zram_active else ""
+    return zram_active, zram_algorithm
+
+
 def _probe_kernel_tuning() -> dict:
     swappiness = _read_sysfs("/proc/sys/vm/swappiness")
     scx_state = _read_sysfs("/sys/kernel/sched_ext/state")
@@ -409,7 +527,7 @@ def _probe_kernel_tuning() -> dict:
         m = re.search(r"\[([^\]]+)\]", raw)
         nvme_sched = m.group(1) if m else raw
         break
-    zram_active = Path("/sys/block/zram0").is_dir()
+    zram_active, zram_algorithm = _probe_zram()
     earlyoom_active = False
     if shutil.which("systemctl"):
         try:
@@ -428,6 +546,7 @@ def _probe_kernel_tuning() -> dict:
     return {
         "swappiness": int(swappiness) if swappiness.isdigit() else None,
         "zram_active": zram_active,
+        "zram_algorithm": zram_algorithm,
         "earlyoom_active": earlyoom_active,
         "nvme_scheduler": nvme_sched or "none",
         "scx_available": Path("/sys/kernel/sched_ext").is_dir(),
@@ -480,11 +599,26 @@ def _apply_niri_vrr(enable_gaming_vrr: bool, saved: dict) -> tuple[bool, list[st
     return restored, []
 
 
-def _apply_pipewire_quantum(mode_id: str) -> bool:
-    """Dynamically adjust PipeWire clock.force-quantum without restarting audio streams."""
+def _apply_pipewire_quantum(mode_id: str, *, enabled: bool | None = None) -> bool:
+    """Dynamically adjust PipeWire clock.force-quantum without restarting audio streams.
+
+    When low-latency overrides are enabled, applies 256 (gaming) or 512 (performance).
+    When exiting or disabled, restores the user's configured baseline from
+    ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf (or '0' if absent).
+    """
     if not shutil.which("pw-metadata"):
         return False
-    target = "256" if mode_id == "gaming" else ("512" if mode_id == "performance" else "0")
+    allow_override = (
+        bool(_load_saved().get("gaming_low_latency_audio", True))
+        if enabled is None
+        else bool(enabled)
+    )
+    if allow_override and mode_id == "gaming":
+        target = "256"
+    elif allow_override and mode_id == "performance":
+        target = "512"
+    else:
+        target = _pipewire_baseline_quantum()
     try:
         res = subprocess.run(
             ["pw-metadata", "-n", "settings", "0", "clock.force-quantum", target],
@@ -594,6 +728,7 @@ def read_state(*, detailed: bool = False) -> dict:
         "gaming_auto_dnd": bool(saved.get("gaming_auto_dnd", True)),
         "gaming_mute_wallpaper": bool(saved.get("gaming_mute_wallpaper", True)),
         "gaming_pause_wallpaper": bool(saved.get("gaming_pause_wallpaper", False)),
+        "auto_audio_quantum_override": str(saved.get("auto_audio_quantum_override") or ""),
         "subsystems_applied": list(saved.get("subsystems_applied") or []),
     }
     if detailed:
@@ -603,9 +738,11 @@ def read_state(*, detailed: bool = False) -> dict:
     return payload
 
 
-def set_auto_policy(**kwargs) -> dict:
+def set_auto_policy(*, apply_subsystems: bool = True, **kwargs) -> dict:
     """Update persistent dynamic automation flags (auto_dynamic, work_mode, gaming_*)."""
     saved = _load_saved()
+    prev_low_lat = bool(saved.get("gaming_low_latency_audio", True))
+    prev_override = str(saved.get("auto_audio_quantum_override") or "")
     allowed = {
         "auto_dynamic": bool,
         "gaming_vrr": bool,
@@ -619,6 +756,30 @@ def set_auto_policy(**kwargs) -> dict:
             saved[key] = conv(kwargs[key])
     if "work_mode" in kwargs and kwargs["work_mode"] in ("eco", "balanced", "performance"):
         saved["work_mode"] = str(kwargs["work_mode"])
+
+    new_low_lat = bool(saved.get("gaming_low_latency_audio", True))
+    cur_mode = saved.get("mode", "balanced")
+    dry = os.environ.get("SELANDIA_PERF_DRY_RUN") == "1" or not apply_subsystems
+    if "gaming_low_latency_audio" in kwargs and kwargs["gaming_low_latency_audio"] is not None:
+        if not new_low_lat:
+            if not dry and (cur_mode in ("gaming", "performance") or prev_override):
+                _apply_pipewire_quantum("balanced", enabled=False)
+            saved["auto_audio_quantum_override"] = ""
+            saved["subsystems_applied"] = [
+                item for item in (saved.get("subsystems_applied") or [])
+                if not str(item).startswith("pipewire:")
+            ]
+        elif new_low_lat and not prev_low_lat and cur_mode in ("gaming", "performance"):
+            if not dry and _apply_pipewire_quantum(cur_mode, enabled=True):
+                q_str = "256" if cur_mode == "gaming" else "512"
+                saved["auto_audio_quantum_override"] = q_str
+                subs = [
+                    item for item in (saved.get("subsystems_applied") or [])
+                    if not str(item).startswith("pipewire:")
+                ]
+                subs.append(f"pipewire:{q_str}")
+                saved["subsystems_applied"] = subs
+
     _save_state(saved)
     return read_state()
 
@@ -657,8 +818,15 @@ def set_mode(mode_id: str, *, source: str = "manual", reason: str = "", apply_su
         except (OSError, subprocess.SubprocessError) as err:
             note = str(err)
 
+    prev_mode = saved.get("mode", "balanced")
     auto_vrr_outputs = list(saved.get("auto_vrr_outputs") or [])
     auto_dnd_restorable = bool(saved.get("auto_dnd_restorable", False))
+    prev_audio_override = str(saved.get("auto_audio_quantum_override") or "")
+    audio_override = prev_audio_override
+    low_latency_enabled = bool(saved.get("gaming_low_latency_audio", True))
+    had_audio_override = bool(prev_audio_override) or (
+        low_latency_enabled and prev_mode in ("gaming", "performance")
+    )
 
     if not dry:
         if mode_id == "gaming":
@@ -666,9 +834,15 @@ def set_mode(mode_id: str, *, source: str = "manual", reason: str = "", apply_su
                 vrr_ok, auto_vrr_outputs = _apply_niri_vrr(True, saved)
                 if vrr_ok or auto_vrr_outputs:
                     applied.append("niri:vrr-on-demand")
-            if saved.get("gaming_low_latency_audio", True):
-                if _apply_pipewire_quantum("gaming"):
+            if low_latency_enabled:
+                if _apply_pipewire_quantum("gaming", enabled=True):
                     applied.append("pipewire:256")
+                    audio_override = "256"
+            elif had_audio_override:
+                if _apply_pipewire_quantum("balanced", enabled=False):
+                    baseline = _pipewire_baseline_quantum()
+                    applied.append(f"pipewire:{baseline}" if baseline != "0" else "pipewire:auto")
+                audio_override = ""
             if saved.get("gaming_auto_dnd", True):
                 dnd_ok, auto_dnd_restorable = _apply_gaming_dnd(True, saved)
                 if dnd_ok:
@@ -680,14 +854,29 @@ def set_mode(mode_id: str, *, source: str = "manual", reason: str = "", apply_su
             if auto_vrr_outputs:
                 _vrr_ok, auto_vrr_outputs = _apply_niri_vrr(False, saved)
                 applied.append("niri:vrr-restored")
-            if saved.get("gaming_low_latency_audio", True):
-                if _apply_pipewire_quantum(mode_id):
-                    applied.append("pipewire:512" if mode_id == "performance" else "pipewire:auto")
+            if mode_id == "performance":
+                if low_latency_enabled:
+                    if _apply_pipewire_quantum("performance", enabled=True):
+                        applied.append("pipewire:512")
+                        audio_override = "512"
+                elif had_audio_override:
+                    if _apply_pipewire_quantum("balanced", enabled=False):
+                        baseline = _pipewire_baseline_quantum()
+                        applied.append(f"pipewire:{baseline}" if baseline != "0" else "pipewire:auto")
+                    audio_override = ""
+            elif had_audio_override:
+                if _apply_pipewire_quantum(mode_id, enabled=False):
+                    baseline = _pipewire_baseline_quantum()
+                    applied.append(f"pipewire:{baseline}" if baseline != "0" else "pipewire:auto")
+                audio_override = ""
             if auto_dnd_restorable:
                 _dnd_ok, auto_dnd_restorable = _apply_gaming_dnd(False, saved)
                 applied.append("swaync:dnd-restored")
             if saved.get("gaming_pause_wallpaper", False):
                 _apply_wallpaper_pause(mode_id == "eco")
+    else:
+        if mode_id not in ("gaming", "performance") or not low_latency_enabled:
+            audio_override = ""
 
     saved["mode"] = mode_id
     saved["hw_applied"] = hw_applied
@@ -695,6 +884,7 @@ def set_mode(mode_id: str, *, source: str = "manual", reason: str = "", apply_su
     saved["reason"] = reason or (tr("Manual switch", "手动切换") if source == "manual" else tr("Automatic workload switch", "自动负载切换"))
     saved["auto_vrr_outputs"] = auto_vrr_outputs
     saved["auto_dnd_restorable"] = auto_dnd_restorable
+    saved["auto_audio_quantum_override"] = audio_override
     saved["subsystems_applied"] = applied
     if source == "manual":
         if mode_id in ("eco", "balanced", "performance"):

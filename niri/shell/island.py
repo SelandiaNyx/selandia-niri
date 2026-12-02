@@ -48,10 +48,19 @@ def send(action, **values):
     except OSError:return False
 
 
-def percent(value):
+def percent(value, *, max_value=100):
     result=float(value)
-    if not math.isfinite(result) or not 0<=result<=100:raise ValueError('percentage')
+    if not math.isfinite(result) or not 0<=result<=max_value:raise ValueError('percentage')
     return round(result,1)
+
+
+def _volume_overamp_caps():
+    try:
+        import performance_backend
+        data = performance_backend.read_audio_overamp()
+        return int(data["max_percent"]), float(data["limit"])
+    except Exception:
+        return 100, 1.0
 
 
 class Events:
@@ -248,6 +257,7 @@ def _read_bar_prefs():
         'island_show_date': True,
         'island_timeout_sec': 6,
         'notif_island_preview': True,
+        'volume_max': _volume_overamp_caps()[0],
     }
     try:
         import frontend_state
@@ -332,6 +342,7 @@ def listen():
                'bar_show_perf':bar_prefs['bar_show_perf'],'bar_show_telemetry':bar_prefs['bar_show_telemetry'],
                'bar_show_network':bar_prefs['bar_show_network'],'bar_show_bt':bar_prefs['bar_show_bt'],
                'bar_show_tray':bar_prefs['bar_show_tray'],'island_show_date':bar_prefs['island_show_date'],
+               'volume_max':bar_prefs['volume_max'],
                'cpu_text':'—','memory_text':'—','network_text':'—','temperature_text':'—','gpu_text':'—',
                'metrics_detail':'', 'metrics_available':False}
         from metrics import MetricsSampler
@@ -458,6 +469,7 @@ def listen():
                         'bar_show_bt':bar_prefs['bar_show_bt'],
                         'bar_show_tray':bar_prefs['bar_show_tray'],
                         'island_show_date':bar_prefs['island_show_date'],
+                        'volume_max':bar_prefs['volume_max'],
                     })
                     settings_at=now+5
                 kind=policy.current(now,state['playing']);state.update(kind=kind,open=kind!='idle',tray=policy.tray)
@@ -571,7 +583,8 @@ def main():
         return
     if action=='volume-step':
         direction=sys.argv[2]
-        if direction=='up':call(['wpctl','set-volume','-l','1.0','@DEFAULT_AUDIO_SINK@','5%+'])
+        _max_pct, limit = _volume_overamp_caps()
+        if direction=='up':call(['wpctl','set-volume','-l',f'{limit:.1f}','@DEFAULT_AUDIO_SINK@','5%+'])
         elif direction=='down':call(['wpctl','set-volume','@DEFAULT_AUDIO_SINK@','5%-'])
         else:raise ValueError('volume-step direction')
         send('show',kind='volume');return
@@ -589,7 +602,8 @@ def main():
         call(['playerctl','play-pause']);send('show',kind='media');return
     state=json.loads(endpoint().with_suffix('.json').read_text())
     if action=='volume':
-        requested=percent(sys.argv[2])
+        max_pct, _limit = _volume_overamp_caps()
+        requested=percent(sys.argv[2], max_value=max_pct)
         # Eww scales emit onchange for model updates as well as user drags.
         # Equal values are refreshes, not user intent; never reset mixer state.
         if not state['has_audio'] or abs(requested-state['volume'])<.6:return

@@ -130,7 +130,9 @@ class AudioPage:
             row = pack(card, box(False, 8))
             self.audio_values[kind] = pack(row, label("—", "value"), True)
             self.audio_mutes[kind] = pack(row, button(tr_legacy("Mute · 静音"), lambda k=kind: self.audio_toggle_mute(k), "small-button"))
-            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            import performance_backend as perf_backend
+            overamp_on = bool(perf_backend.read_audio_overamp()["enabled"]) if kind == "sink" else False
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150 if overamp_on else 100, 1)
             scale.set_draw_value(False)
             scale.connect("value-changed", self.audio_volume_changed, kind)
             scale.connect("button-press-event", lambda _w, _e, k=kind: self.audio_dragging.add(k) or False)
@@ -140,6 +142,10 @@ class AudioPage:
             if kind == "sink":
                 self.audio_overamp = Gtk.CheckButton.new_with_label(
                     tr("Allow over-amplification (up to 150%)", "允许超 100% 音量增益（最高 150%）"))
+                self.audio_overamp.set_tooltip_text(
+                    tr("Persisted across Sound, Quick Controls, Dynamic Island, and volume keys",
+                       "跨声音页、概览滑块、灵动岛与音量快捷键持久生效"))
+                self.audio_overamp.set_active(overamp_on)
                 self.audio_overamp.connect("toggled", self._audio_overamp_toggled)
                 pack(card, self.audio_overamp)
             port_row = pack(card, box(spacing=6))
@@ -176,8 +182,8 @@ class AudioPage:
         # PipeWire Quantum & EasyEffects DSP Cards
         dsp_grid = pack(body, card_grid(getattr(self, "panel_width", 1200) >= 1020, 12))
         pw_card = bento_card(tr("PIPEWIRE SAMPLE RATE & QUANTUM", "PipeWire 采样率与缓冲设置"),
-                             tr("Applies live via pw-metadata and persists to ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf",
-                                "通过 pw-metadata 实时生效，并可持久化写入 ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf"),
+                             tr("Writes static defaults (including dynamic allowed-rates) to ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf; applies live via pw-metadata without dropping streams",
+                                "静态默认配置（含动态采样率列表）写入 ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf，并通过 pw-metadata 零断音热生效"),
                              icon_name="audio-card-symbolic", live=True, requires=("pipewire",),
                              panel=self, config_id="desk.pipewire")
         pack(pw_card, omni_combo(self, "sound.pw_samplerate", tr("Clock sample rate", "时钟采样率"), [
@@ -189,8 +195,27 @@ class AudioPage:
         pack(pw_card, omni_segmented(self, "sound.pw_quantum", tr("Buffer quantum (samples)", "音频缓冲量子（采样帧）"), [
             ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"),
         ])[0])
-        persist_btn = button(tr("Persist runtime settings", "持久化当前运行参数"), self._persist_pipewire_runtime, "small-button")
-        pack(pw_card, persist_btn)
+        pack(pw_card, self.compact_label(tr(
+            "Runtime pw-metadata changes apply immediately; reload PipeWire services to fully re-read static drop-ins (allowed-rates, min/max quantum, and pulse.min.quantum). Gaming (256) / Performance (512) overrides restore your baseline automatically on exit.",
+            "实时调节通过 pw-metadata 即刻生效；如需完整重载静态配置（动态采样率、量子上下限与 Pulse 兼容下限），请重载音频服务栈。游戏（256）与高性能（512）的临时低延迟覆盖在退出时会自动恢复基线。",
+        )))
+        pw_actions = pack(pw_card, box(False, 8))
+        persist_btn = button(
+            tr("Persist runtime settings", "持久化当前运行参数"),
+            self._persist_pipewire_runtime,
+            "small-button",
+            tr("Save active pw-metadata clock settings into 90-selandia-audio.conf (blocked during temporary Gaming/Performance override)",
+               "将当前 pw-metadata 运行时时钟参数写入 90-selandia-audio.conf（游戏或高性能临时覆盖期间禁止固化）"),
+        )
+        reload_btn = button(
+            tr("Reload PipeWire stack", "重载 PipeWire 服务栈"),
+            self._reload_pipewire_stack,
+            "small-button",
+            tr("Restart user pipewire, pipewire-pulse, and wireplumber services so static drop-ins take full effect",
+               "重启用户级 PipeWire、PipeWire-Pulse 与 WirePlumber 服务，使静态配置完整生效"),
+        )
+        self.audio_pw_persist_button = pack(pw_actions, persist_btn)
+        self.audio_pw_reload_button = pack(pw_actions, reload_btn)
         if getattr(pw_card, "provenance_strip", None) is not None:
             pw_card.provenance_strip.set_extra_action(tr("Persist", "持久化"), self._persist_pipewire_runtime)
         grid_add(dsp_grid, pw_card)
@@ -243,9 +268,21 @@ class AudioPage:
         scale = self.audio_volumes.get("sink")
         if scale is None:
             return
-        upper = 150 if check.get_active() else 100
+        import performance_backend as perf_backend
+        enabled = bool(check.get_active())
+        upper = 150 if enabled else 100
         prev_updating = self.audio_updating
         prev_value = round(scale.get_value())
+        if not prev_updating or perf_backend.read_audio_overamp()["enabled"] != enabled:
+            try:
+                perf_backend.write_audio_overamp(enabled)
+            except OSError:
+                pass
+            try:
+                import island
+                island.send("reload-prefs")
+            except Exception:
+                pass
         self.audio_updating = True
         try:
             scale.set_range(0, upper)
@@ -254,12 +291,22 @@ class AudioPage:
                 self.audio_values["sink"].set_text(f"{upper}%")
         finally:
             self.audio_updating = prev_updating
+        quick_scale = (getattr(self, "scales", None) or {}).get("volume")
+        if quick_scale is not None:
+            prev_quick = getattr(self, "updating_scales", False)
+            self.updating_scales = True
+            try:
+                quick_scale.set_range(0, upper)
+                if quick_scale.get_value() > upper:
+                    quick_scale.set_value(upper)
+            finally:
+                self.updating_scales = prev_quick
         if not prev_updating and prev_value > upper:
             from audio_backend import set_volume
             device = self.selected_audio_device("sink")
             if device:
                 name = device["name"]
-                self.audio_action(lambda: set_volume("sink", name, upper))
+                self.audio_action(lambda: set_volume("sink", name, upper, max_percent=upper))
 
     def audio_advanced_changed(self, _check):
         self.audio_generation += 1
@@ -382,10 +429,21 @@ class AudioPage:
         scale.set_sensitive(volume is not None)
         if volume is not None:
             if kind not in self.audio_timers and kind not in self.audio_dragging:
-                limit = 150 if (kind == "sink" and getattr(self, "audio_overamp", None) and self.audio_overamp.get_active()) else 100
-                if kind == "sink" and volume > 100 and getattr(self, "audio_overamp", None) and not self.audio_overamp.get_active():
-                    self.audio_overamp.set_active(True)
-                    limit = 150
+                limit = 100
+                if kind == "sink":
+                    import performance_backend as perf_backend
+                    overamp_cb = getattr(self, "audio_overamp", None)
+                    persisted_on = bool(perf_backend.read_audio_overamp()["enabled"])
+                    want_on = True if volume > 100 else persisted_on
+                    if overamp_cb is not None and overamp_cb.get_active() != want_on:
+                        overamp_cb.set_active(want_on)
+                    elif volume > 100 and not persisted_on:
+                        try:
+                            perf_backend.write_audio_overamp(True)
+                        except OSError:
+                            pass
+                    limit = 150 if want_on else 100
+                    scale.set_range(0, limit)
                 scale.set_value(min(volume, limit))
                 self.audio_values[kind].set_text(f"{volume:.0f}%")
         else:
@@ -578,7 +636,21 @@ class AudioPage:
 
     def _persist_pipewire_runtime(self):
         import omni_ui
+        import performance_backend as perf_backend
         import system_tweaks_backend as tweaks
+
+        override = perf_backend.active_pipewire_quantum_override()
+        if override is not None:
+            mode_label = perf_backend.mode_meta(override["mode"])["label"]
+            quantum = override["quantum"]
+            self.feedback(
+                tr(
+                    f"Blocked persisting temporary {mode_label} quantum override ({quantum} samples). Switch back to your baseline mode or disable Gaming low-latency audio first.",
+                    f"当前正处于「{mode_label}」临时低延迟缓冲覆盖（{quantum} 帧），已阻止固化，避免将临时档位永久写入配置。请先切回日常模式或关闭低延迟音频开关。",
+                ),
+                True,
+            )
+            return
 
         def op():
             return tweaks.persist_pipewire_runtime()
@@ -587,5 +659,32 @@ class AudioPage:
             ok, msg = res
             self.feedback(msg, not ok)
             omni_ui.LIVE.refresh(("sound.pw_samplerate", "sound.pw_quantum"))
+
+        self.work(op, done, lambda err: self.feedback(str(err), True), commit=True)
+
+    def _reload_pipewire_stack(self):
+        import shutil
+        import subprocess
+        import omni_ui
+
+        def op():
+            if not shutil.which("systemctl"):
+                return False, tr("systemctl unavailable", "systemctl 不可用")
+            res = subprocess.run(
+                ["systemctl", "--user", "restart",
+                 "pipewire.service", "pipewire-pulse.service", "wireplumber.service"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout).strip()[:180]
+                return False, err or tr("Failed to reload PipeWire stack", "重载 PipeWire 服务栈失败")
+            return True, tr("PipeWire stack reloaded from static drop-ins", "已重载 PipeWire 音频服务栈并应用静态配置")
+
+        def done(res):
+            ok, msg = res
+            self.feedback(msg, not ok)
+            omni_ui.LIVE.refresh(("sound.pw_samplerate", "sound.pw_quantum"))
+            if ok and hasattr(self, "refresh_audio"):
+                self.refresh_audio()
 
         self.work(op, done, lambda err: self.feedback(str(err), True), commit=True)
