@@ -162,17 +162,25 @@ if [[ -n "${NIRI_SOCKET:-}" ]]; then
     timeout --kill-after=2s 5s "${NIRI_BIN:-niri}" msg outputs || failed=1
     timeout --kill-after=2s 5s systemctl --user --no-pager --full status selandia-niri.target || failed=1
     for component in waybar notifications wallpaper sleep-lock clipboard-text clipboard-image polkit; do
+        unit="selandia-niri@$component.service"
+        if [[ "$component" == notifications ]]; then
+            unit="swaync.service"
+            if ! timeout --kill-after=2s 5s systemctl --user is-active --quiet "$unit" \
+                && timeout --kill-after=2s 5s systemctl --user is-active --quiet "selandia-niri@notifications.service"; then
+                unit="selandia-niri@notifications.service"
+            fi
+        fi
         case "$component" in
             waybar|notifications|clipboard-text|clipboard-image)
-                unit_state=$(timeout --kill-after=2s 5s systemctl --user show --property=UnitFileState --value "selandia-niri@$component.service") || failed=1
+                unit_state=$(timeout --kill-after=2s 5s systemctl --user show --property=UnitFileState --value "$unit") || failed=1
                 if [[ "$unit_state" == masked || "$unit_state" == masked-runtime ]]; then
                     printf '%s%s\n' "$(tr 'Disabled in settings: ' '已在设置中禁用：')" "$component"
                     continue
                 fi
                 ;;
         esac
-        if ! timeout --kill-after=2s 5s systemctl --user is-active --quiet "selandia-niri@$component.service"; then
-            printf '%s%s (journalctl --user -u selandia-niri@%s.service)\n' "$(tr 'Component inactive: ' '组件未运行：')" "$component" "$component"
+        if ! timeout --kill-after=2s 5s systemctl --user is-active --quiet "$unit"; then
+            printf '%s%s (journalctl --user -u %s)\n' "$(tr 'Component inactive: ' '组件未运行：')" "$component" "$unit"
             failed=1
         fi
     done

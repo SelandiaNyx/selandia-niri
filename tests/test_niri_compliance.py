@@ -58,6 +58,8 @@ class NiriComplianceTests(unittest.TestCase):
         self.assertIn("swaync.service", session_settings.UNITS)
         self.assertTrue(session_settings.managed_relative("systemd/user/swaync.service"))
         self.assertTrue(session_settings.managed_relative("systemd/user/selandia-niri@notifications.service"))
+        self.assertIn('unit="swaync.service"', (ROOT / "check.sh").read_text(encoding="utf-8"))
+        self.assertIn('"swaync.service"', (ROOT / "tools/smoke.py").read_text(encoding="utf-8"))
 
     def test_p1_n1_media_system_binds_remove_dead_poweroff_and_use_native_power_on_monitors(self):
         text = (NIRI / "conf/binds/media-system.kdl").read_text(encoding="utf-8")

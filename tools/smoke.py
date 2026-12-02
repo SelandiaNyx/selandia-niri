@@ -430,7 +430,7 @@ def main():
         def private_manager(arguments, *, timeout=5):
             nonlocal bar, restart_number
             if arguments[:2] == ["systemctl", "--user"]:
-                if arguments[-1] not in ("selandia-niri@waybar.service", "selandia-niri@notifications.service"):
+                if arguments[-1] not in ("selandia-niri@waybar.service", "swaync.service", "selandia-niri@notifications.service"):
                     raise RuntimeError("Smoke refuses an unrelated unit")
                 if "show" in arguments:
                     if "--property=UnitFileState" in arguments:
