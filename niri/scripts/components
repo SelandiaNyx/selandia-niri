@@ -6,6 +6,7 @@ case "${1:-}" in
     waybar)
         exec python3 -B "$base/shell/bar_backend.py"
         ;;
+    # Invoked by canonical swaync.service via systemd/swaync.service.d/10-selandia.conf.
     notifications)
         notification_style=$base/theme/swaync.css
         notification_config=$base/swaync/config.json

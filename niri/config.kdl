@@ -10,13 +10,13 @@ include "conf/01-startup.kdl"
 include "conf/input.kdl"
 include optional=true "monitor.kdl"
 
-// 3. 视觉外观（模块化：layout + animations + layer-rules）与动态生成主题
+// 3. 视觉外观（模块化：layout + animations + layer-rules）
 include "conf/appearance.kdl"
-include optional=true "theme/theme.kdl"
 
-// 4. 工作区与分类窗口规则
+// 4. 工作区与分类窗口规则，随后载入动态生成主题（确保主题可正确覆写窗口与图层规则）
 include "conf/workspaces.kdl"
 include "conf/windows.kdl"
+include optional=true "theme/theme.kdl"
 include "conf/window-rules-games.kdl"
 
 // 5. 分模块快捷键（apps + windows + workspaces + media-system）

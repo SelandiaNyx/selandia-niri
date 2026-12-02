@@ -137,7 +137,9 @@ class BarCapsuleTests(unittest.TestCase):
                 self.assertGreaterEqual(reserved,bar_backend.capsule_height(size)+12)
                 self.assertGreaterEqual(reserved,round(size*2.8+22))
                 generated=appearance.render_files({**appearance.DEFAULTS,'font_size':size})
-                self.assertIn('struts { top 0; }',generated['theme.kdl'])
+                # Non-merging struts {} must NOT be emitted in theme.kdl (keeps conf/layout.kdl struts intact).
+                self.assertNotIn('struts {',generated['theme.kdl'])
+                self.assertNotIn('width 3',generated['theme.kdl'])
 
     def test_bar_reservation_environment_does_not_leak_to_launched_apps(self):
         import eww_input

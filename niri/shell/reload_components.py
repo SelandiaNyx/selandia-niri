@@ -24,8 +24,17 @@ def run(arguments: list[str], *, timeout: float = 5) -> str:
     return result.stdout.strip()
 
 
+COMPONENT_UNITS = {
+    "notifications": "swaync.service",
+}
+
+
+def unit_name(component: str) -> str:
+    return COMPONENT_UNITS.get(component, f"selandia-niri@{component}.service")
+
+
 def service(component: str, *arguments: str) -> str:
-    return run(["systemctl", "--user", *arguments, f"selandia-niri@{component}.service"])
+    return run(["systemctl", "--user", *arguments, unit_name(component)])
 
 
 def active(component: str) -> bool:

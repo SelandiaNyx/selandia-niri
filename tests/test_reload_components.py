@@ -47,7 +47,8 @@ class ReloadTests(unittest.TestCase):
         if arguments[0] in self.failures or tuple(arguments) in self.failures:
             raise RuntimeError("simulated failure")
         if arguments[0] == "systemctl":
-            unit = arguments[-1].removeprefix("selandia-niri@").removesuffix(".service")
+            raw = arguments[-1]
+            unit = "notifications" if raw == "swaync.service" else raw.removeprefix("selandia-niri@").removesuffix(".service")
             if "show" in arguments:
                 if "--property=UnitFileState" in arguments:
                     return "masked" if unit in self.masked else "static"
@@ -82,8 +83,8 @@ class ReloadTests(unittest.TestCase):
         reload.reload_components()
         mutations = [call for call in self.calls if "start" in call or "reset-failed" in call]
         self.assertEqual(mutations, [
-            ["systemctl", "--user", "reset-failed", "selandia-niri@notifications.service"],
-            ["systemctl", "--user", "start", "selandia-niri@notifications.service"],
+            ["systemctl", "--user", "reset-failed", "swaync.service"],
+            ["systemctl", "--user", "start", "swaync.service"],
             ["systemctl", "--user", "reset-failed", "selandia-niri@waybar.service"],
             ["systemctl", "--user", "start", "selandia-niri@waybar.service"],
         ])

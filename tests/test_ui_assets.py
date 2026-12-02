@@ -22,7 +22,10 @@ class UiAssetsTests(unittest.TestCase):
             notification=result['swaync.json']
             self.assertEqual(notification['widget-config']['title']['text'],title)
             self.assertEqual(notification['widgets'],original['widgets'])
-            self.assertEqual(notification['widget-config']['mpris'],original['widget-config']['mpris'])
+            self.assertNotIn('mpris',original['widget-config'])
+            self.assertNotIn('mpris',notification['widget-config'])
+            self.assertEqual(notification['cssPriority'],'user')
+            self.assertEqual(notification['widget-config']['notifications'],original['widget-config']['notifications'])
     def test_generation_preserves_source_and_rust_theme(self):
         with tempfile.TemporaryDirectory() as directory:
             base=Path(directory)/'niri';shutil.copytree(BASE,base)

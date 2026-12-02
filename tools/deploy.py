@@ -40,6 +40,7 @@ MANAGED_PATHS = {
     "systemd/user/selandia-niri@.service",
     "systemd/user/selandia-niri@wallpaper.service.d/10-audio-order.conf",
     "systemd/user/selandia-lock@.service",
+    "systemd/user/swaync.service.d/10-selandia.conf",
     "xdg-desktop-portal/niri-portals.conf",
 }
 REQUIRED_SOURCES = (
@@ -56,7 +57,8 @@ REQUIRED_SOURCES = (
     "systemd/niri.service.d/10-gpu-render-guard.conf.in", "tools/niri-render-guard.py",
     "systemd/selandia-niri@.service.in", "systemd/selandia-niri.target",
     "systemd/selandia-niri@wallpaper.service.d/10-audio-order.conf",
-    "systemd/selandia-lock@.service.in", "niri/shell/lock_client.py",
+    "systemd/selandia-lock@.service.in", "systemd/swaync.service.d/10-selandia.conf.in",
+    "niri/shell/lock_client.py",
     "portals/niri-portals.conf", "niri/config.kdl", "niri/preview.kdl", "niri/monitor.kdl",
     "niri/assets/selandia-glass.svg", "niri/assets/icons/input-keyboard-symbolic.svg",
     "niri/assets/anime/README.md",
@@ -186,6 +188,8 @@ def desired():
     guard = (ROOT / "systemd/niri.service.d/10-gpu-render-guard.conf.in").read_text()
     guard = guard.replace("@PYTHON@", systemd_quote(python_command()))
     guard = guard.replace("@RENDERGUARD@", systemd_quote(ROOT / "tools/niri-render-guard.py"))
+    swaync = (ROOT / "systemd/swaync.service.d/10-selandia.conf.in").read_text()
+    swaync = swaync.replace("@COMPONENTS@", systemd_quote(CONFIG / "niri/scripts/components"))
     return {
         "niri": {"link": str(ROOT / "niri")},
         "systemd/user/niri.service.d/10-gpu-render-guard.conf": {"text": guard},
@@ -195,6 +199,7 @@ def desired():
             "link": str(ROOT / "systemd/selandia-niri@wallpaper.service.d/10-audio-order.conf"),
         },
         "systemd/user/selandia-lock@.service": {"text": lock},
+        "systemd/user/swaync.service.d/10-selandia.conf": {"text": swaync},
         "xdg-desktop-portal/niri-portals.conf": {"link": str(ROOT / "portals/niri-portals.conf")},
     }
 

@@ -1,0 +1,10 @@
+[Unit]
+PartOf=selandia-niri.target graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+ExecStart=
+ExecStart=@COMPONENTS@ notifications
+RestartSec=2
+TimeoutStopSec=5

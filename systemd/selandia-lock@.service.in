@@ -2,6 +2,7 @@
 Description=Selandia Niri screen lock (%i)
 Requisite=graphical-session.target
 After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
 # The lock belongs to the session, never to the desktop component target:
 # restarting idle, sleep-lock or the control center must not end it.
 PartOf=graphical-session.target

@@ -99,7 +99,7 @@ def render(monitors, *, size=12):
         return node('eventbox',attrs,child)
     initial={'kind':'idle','width':96,'open':False,'title':'','summary':'','cover':'',
              'can_next':False,'can_previous':False,'can_toggle':False,'media':False,'playing':False,'player':'','progress':0,'has_progress':False,
-             'volume':0,'has_audio':False,'muted':False,'brightness':0,'has_brightness':False,
+             'volume':0,'volume_max':100,'has_audio':False,'muted':False,'brightness':0,'has_brightness':False,
              'clock':'','clock_short':'','clock_time':'','clock_date':'','app_name':tr('Desktop','桌面'),'window_title':tr('No focused window','没有当前窗口'),'app_id':'','window_id':None,'workspaces':{key:[] for key,_ in monitors},'network':'','battery':'','bt_on':False,'bt_icon':'󰂲','bt_tooltip':tr('Bluetooth','蓝牙'),
              'perf_mode':'balanced','perf_icon':'󰾅','perf_label':tr('Bal','平衡'),'perf_title':tr('Balanced','平衡模式'),'perf_desc':'','perf_auto':True,'perf_auto_tag':'AUTO','perf_tooltip':tr('Performance mode','性能模式'),
              'bar_show_perf':True,'bar_show_telemetry':True,'bar_show_network':True,'bar_show_bt':True,'bar_show_tray':True,'island_show_date':True,
@@ -218,24 +218,32 @@ def render(monitors, *, size=12):
                         box(label('{state.clock_time}',**{'class':q('clock-time')}),
                             *( [] if narrow else [label('{state.clock_date}',**{'class':q('clock-date'),'visible':'{state.island_show_date}'})] ),
                             spacing='6',valign=q('center')))
-        idle=box(idle_media,idle_clock,**{'class':q('island-idle-row'),'halign':q('center'),'valign':q('center'),'spacing':'6'})
-        cover=box(node('stack',{'same-size':'false','selected':'{state.cover != "" ? 0 : 1}'},
-            node('image',{'path':'{state.cover != "" ? state.cover : '+q(str(BASE/'assets/icons/empty.svg'))+'}','image-width':'36','image-height':'36'}),
-            node('image',{'icon':q('audio-x-generic-symbolic'),'icon-size':q('dialog')})),**{'class':q('island-cover')})
-        progress=node('stack',{'same-size':'false','selected':'{state.has_progress ? 0 : 1}'},node('progress',{'value':'{state.progress}'}),label(q(tr('Duration unavailable','时长不可用')),**{'class':q('island-summary')}))
+        idle=box(idle_media,idle_clock,**{'class':q('island-idle-row'),'halign':q('center'),'valign':q('center'),'spacing':'6','visible':'{state.kind == "idle"}'})
+        # Eww 0.6 evaluates GtkStack :selected before adding children, emitting
+        # "Child name '0'/'1' not found in GtkStack" on every open/reload and
+        # dropping non-zero initial selections. Mutually exclusive :visible
+        # boxes match GtkStack's non-homogeneous sizing with zero GTK warnings.
+        cover=box(
+            node('image',{'path':'{state.cover != "" ? state.cover : '+q(str(BASE/'assets/icons/empty.svg'))+'}','image-width':'36','image-height':'36','visible':'{state.cover != ""}'}),
+            node('image',{'icon':q('audio-x-generic-symbolic'),'icon-size':q('dialog'),'visible':'{state.cover == ""}'}),
+            **{'class':q('island-cover')})
+        progress=box(
+            node('progress',{'value':'{state.progress}','visible':'{state.has_progress}','hexpand':'true'}),
+            label(q(tr('Duration unavailable','时长不可用')),**{'class':q('island-summary'),'visible':'{!state.has_progress}'}),
+            orientation=q('v'))
         controls=box(button('⏮',bridge+' media previous',tr('Previous track','上一曲'),enabled='{state.can_previous}'),
                      button('⏯',bridge+' media play-pause',tr('Play or pause','播放或暂停'),enabled='{state.can_toggle}',css='pill island-play'),
                      button('⏭',bridge+' media next',tr('Next track','下一曲'),enabled='{state.can_next}'),**{'halign':q('center'),'spacing':'10'})
         title=label('{state.media ? state.title : '+q(tr('No media playing','暂无播放'))+'}',**{'class':q('island-title'),'limit-width':'8' if narrow else '32','xalign':'0'})
-        media=box(box(cover,title,orientation=q('v' if narrow else 'h'),spacing='10'),progress,controls,orientation=q('v'),spacing='6')
-        slider=node('scale',{'orientation':q('h'),'min':'0','max':'100','draw-value':'false','value':'{state.kind == "brightness" ? state.brightness : state.volume}','onchange':q(bridge+' ${state.kind} {}'),'timeout':q('5s'),'active':'{state.kind == "brightness" ? state.has_brightness : state.has_audio}'})
-        volume=box(label('{state.title}',**{'class':q('island-title'),'limit-width':'8' if narrow else '32','wrap':'true'}),slider,orientation=q('v'),spacing='6')
+        media=box(box(cover,title,orientation=q('v' if narrow else 'h'),spacing='10'),progress,controls,orientation=q('v'),spacing='6',visible='{state.kind == "media"}')
+        slider=node('scale',{'orientation':q('h'),'min':'0','max':'{state.kind == "brightness" ? 100 : (state.volume_max == 150 ? 150 : 100)}','draw-value':'false','value':'{state.kind == "brightness" ? state.brightness : state.volume}','onchange':q(bridge+' ${state.kind} {}'),'timeout':q('5s'),'active':'{state.kind == "brightness" ? state.has_brightness : state.has_audio}'})
+        volume=box(label('{state.title}',**{'class':q('island-title'),'limit-width':'8' if narrow else '32','wrap':'true'}),slider,orientation=q('v'),spacing='6',visible='{state.kind == "volume" || state.kind == "brightness"}')
         notify_head=box(node('image',{'icon':'{state.notification_icon}','icon-size':q('large-toolbar')}),
                         box(label('{state.notification_app}',**{'class':q('island-eyebrow'),'xalign':'0','limit-width':'24'}),
                             label('{state.title}',**{'class':q('island-title'),'limit-width':'8' if narrow else '34','wrap':'true','hexpand':'true','xalign':'0'}),
                             orientation=q('v'),spacing='1',hexpand='true'),
                         button('×',bridge+' dismiss',tr('Dismiss preview','忽略')),spacing='8')
-        notification=box(notify_head,label('{state.summary}',**{'class':q('island-summary'),'limit-width':'8' if narrow else '52','wrap':'true','xalign':'0'}),orientation=q('v'),spacing='6')
+        notification=box(notify_head,label('{state.summary}',**{'class':q('island-summary'),'limit-width':'8' if narrow else '52','wrap':'true','xalign':'0'}),orientation=q('v'),spacing='6',visible='{state.kind == "notification"}')
         perf_head=box(label('{state.perf_icon}',**{'class':q('island-perf-glyph')}),
                       label('{state.title}',**{'class':q('island-title'),'limit-width':'10' if narrow else '28','hexpand':'true','xalign':'0'}),
                       button('⚙',desktop+' performance',tr('Open Performance tuning','打开性能调优')),spacing='8')
@@ -244,14 +252,15 @@ def render(monitors, *, size=12):
                        button(tr('Perf','性能'),bridge+' perf-set performance',tr('Performance','高性能'),css='pill island-perf-chip'),
                        button(tr('Game','游戏'),bridge+' perf-set gaming',tr('Gaming','游戏模式'),css='pill island-perf-chip'),
                        spacing='6',halign=q('center'))
-        perf_osd=box(perf_head,label('{state.summary}',**{'class':q('island-summary'),'limit-width':'10' if narrow else '48','wrap':'true','xalign':'0'}),perf_pills,orientation=q('v'),spacing='6')
-        stack=node('stack',{'same-size':'false','selected':'{state.kind == "idle" ? 0 : state.kind == "media" ? 1 : state.kind == "notification" ? 3 : state.kind == "tray" ? 4 : state.kind == "perf" ? 5 : 2}','transition':'{state.reduced ? "none" : "crossfade"}'},idle,media,volume,notification,box(node('systray',{'icon-size':'16','spacing':'4'})),perf_osd)
+        perf_osd=box(perf_head,label('{state.summary}',**{'class':q('island-summary'),'limit-width':'10' if narrow else '48','wrap':'true','xalign':'0'}),perf_pills,orientation=q('v'),spacing='6',visible='{state.kind == "perf"}')
+        tray_page=box(node('systray',{'icon-size':'16','spacing':'4'}),visible='{state.kind == "tray"}')
+        pages=box(idle,media,volume,notification,tray_page,perf_osd,orientation=q('v'))
         animated='{round('+str(g['collapsed'])+' + (state.width - 96) * '+str(g['island']-g['collapsed'])+' / 364, 0)}'
         # Eww's width/height property setter preserves allocated_height when
         # height is omitted: dynamic width would freeze an expanded page's
         # height. -1 keeps GTK's natural content height for every animation frame.
         island_class='{state.reduced ? (state.open ? (state.playing ? "island expanded playing reduce-motion" : "island expanded reduce-motion") : (state.playing ? "island playing reduce-motion" : "island reduce-motion")) : (state.open ? (state.playing ? "island expanded playing" : "island expanded") : (state.playing ? "island playing" : "island"))}'
-        content=box(stack,**{'class':island_class,'orientation':q('v'),'valign':q('start'),'width':animated,'height':'-1'})
+        content=box(pages,**{'class':island_class,'orientation':q('v'),'valign':q('start'),'width':animated,'height':'-1'})
         lines.append(window('selandia-island-'+str(index),content,'top center',g['collapsed'],'selandia-island'))
     return '\n'.join(lines)+'\n',names
 

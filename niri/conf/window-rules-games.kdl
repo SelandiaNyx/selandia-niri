@@ -1,7 +1,7 @@
 // Selandia Niri · Dedicated Gaming & Launcher Window Rules
 // Steam / 原生全屏游戏自动开启全屏与 VRR（具体是否启用由实时性能模式联动控制）。
 window-rule {
-    match app-id=r#"^(steam_app_|cs2$|gamescope$)"#
+    match app-id=r#"^steam_app_"#
     open-fullscreen true
     variable-refresh-rate true
 }

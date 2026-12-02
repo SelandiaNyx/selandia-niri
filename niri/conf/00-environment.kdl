@@ -10,6 +10,6 @@ environment {
     QT_IM_MODULES "wayland;fcitx;ibus"
     // GTK 走 Wayland 原生输入法协议；个别旧 X11 应用按需单独指定 GTK_IM_MODULE。
     GTK_IM_MODULE null
-    // Electron 应用自动选择原生 Wayland Ozone 后端（无 Wayland 时回退 X11）。
+    // 仅保留以兼容旧版 Electron <=37（Electron 38+ / Chromium 140+ 已默认原生自动探测 Wayland）。
     ELECTRON_OZONE_PLATFORM_HINT "auto"
 }

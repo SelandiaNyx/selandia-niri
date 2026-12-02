@@ -9,7 +9,7 @@ import stat
 import tempfile
 
 UNITS = {"selandia-niri@" + component + ".service" for component in
-         ("clipboard-text", "clipboard-image", "notifications", "waybar")}
+         ("clipboard-text", "clipboard-image", "notifications", "waybar")} | {"swaync.service"}
 SHADOW_AUTOSTART = {"blueman.desktop", "nm-applet.desktop"}
 JOURNAL = "session-settings-backup.json"
 

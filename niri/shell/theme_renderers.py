@@ -471,17 +471,15 @@ scrollbar slider {{ background-color: @draft_line_strong; border-radius: 1px; }}
 
 
 def _render_kdl(*, accent, bg, border, danger, ink, opacity, secondary, surface_sunken) -> str:
-    """Render ``theme.kdl``."""
+    """Render ``theme.kdl`` (palette overrides only; layout struts & ring widths stay in conf/layout.kdl)."""
     return f'''// Generated Selandia Niri palette overrides. Keep layout preferences in conf/layout.kdl.
 layout {{
-    struts {{ top 0; }}
     // Keep workspace background transparent so place-within-backdrop wallpapers stay visible outside Overview.
     background-color "transparent"
     focus-ring {{
         active-gradient from="{accent}" to="{secondary}" angle=135
         inactive-color "{border}66"
         urgent-color "{danger}"
-        width 3
     }}
     tab-indicator {{
         active-gradient from="{accent}" to="{secondary}" angle=90
@@ -489,6 +487,12 @@ layout {{
     }}
 }}
 overview {{ backdrop-color "{surface_sunken}"; }}
+recent-windows {{
+    highlight {{
+        active-color "{accent}cc"
+        urgent-color "{danger}cc"
+    }}
+}}
 window-rule {{
     match app-id=r#"^org\\.selandia\\.Glass$"# title="^Selandia · control$"
     background-effect {{ noise {0 if opacity < .40 else .02}; }}

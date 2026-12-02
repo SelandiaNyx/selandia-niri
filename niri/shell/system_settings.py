@@ -16,7 +16,7 @@ from i18n import tr
 
 MANAGED_UNITS = {
     "clipboard": ("selandia-niri@clipboard-text.service", "selandia-niri@clipboard-image.service"),
-    "notifications": ("selandia-niri@notifications.service",),
+    "notifications": ("swaync.service",),
     "bar": ("selandia-niri@waybar.service",),
 }
 DEFAULT_POWER = {"lock_minutes": 5, "screen_minutes": 10, "suspend_minutes": 0}

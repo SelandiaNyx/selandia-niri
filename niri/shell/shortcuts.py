@@ -66,6 +66,9 @@ ACTION = {
     "consume-or-expel-window-right": ("Merge or detach to the right", "向右合并或拆出"),
     "toggle-column-tabbed-display": ("Toggle column tabs", "切换标签页列"),
     "focus-window-previous": ("Previous window", "上一个窗口"),
+    "next-window": ("Next recent window", "下一个最近窗口"),
+    "previous-window": ("Previous recent window", "上一个最近窗口"),
+    "power-on-monitors": ("Wake display output", "恢复显示输出"),
     "toggle-keyboard-shortcuts-inhibit": ("Toggle shortcut inhibition", "切换快捷键接管"),
     "quit": ("Quit Niri with confirmation", "确认退出 Niri"),
     "screenshot": ("Interactive screenshot", "交互截图"),
@@ -122,8 +125,12 @@ def entry(keys, english, chinese, category):
 def describe(body, attributes):
     """Return (english, chinese, category_english, category_chinese)."""
     action = body.strip().split()[0].rstrip(";")
-    if re.search(r'"niri"\s+"msg"\s+"action"\s+"power-on-monitors"', body):
+    if action == "power-on-monitors" or re.search(r'"niri"\s+"msg"\s+"action"\s+"power-on-monitors"', body):
         return "Wake display output", "恢复显示输出", "Displays", "显示器"
+    if action in ("next-window", "previous-window") and 'filter="app-id"' in body:
+        if action == "next-window":
+            return "Next window of current app", "当前应用的下一个窗口", "Windows", "窗口"
+        return "Previous window of current app", "当前应用的上一个窗口", "Windows", "窗口"
     if "scripts/desktop" in body:
         command = body.split("scripts/desktop", 1)[1].replace('\\"', '').strip().rstrip(';').strip().strip('"').strip()
         english, chinese = DESKTOP.get(command, (command, command))

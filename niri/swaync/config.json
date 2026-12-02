@@ -24,11 +24,11 @@
     "dnd": {
       "text": "Do not disturb · 勿扰"
     },
-    "mpris": {},
     "notifications": {
       "vexpand": true
     }
   },
+  "cssPriority": "user",
   "ignore-gtk-theme": true,
   "layer-shell-cover-screen": false,
   "text-empty": "All caught up · 暂无通知",

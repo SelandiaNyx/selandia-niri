@@ -33,3 +33,13 @@ binds {
     Mod+Down hotkey-overlay-title=null { focus-window-down; }
     Mod+Shift+Down hotkey-overlay-title=null { move-window-down; }
 }
+
+// 显式限定 Niri 26.04 原生 recent-windows 仅响应 Alt+Tab / Alt+` 系列，避免未覆盖的 Mod+Shift+Tab / Mod+` 静默泄漏。
+recent-windows {
+  binds {
+    Alt+Tab         { next-window; }
+    Alt+Shift+Tab   { previous-window; }
+    Alt+grave       { next-window filter="app-id"; }
+    Alt+Shift+grave { previous-window filter="app-id"; }
+  }
+}

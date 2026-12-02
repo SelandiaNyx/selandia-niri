@@ -20,9 +20,8 @@ binds {
     Mod+L hotkey-overlay-title="锁屏" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" lock"; }
     Ctrl+Alt+Delete hotkey-overlay-title="电源菜单" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" power"; }
 
-    // 显示器防黑屏主动唤醒
-    XF86PowerOff allow-when-locked=true repeat=false hotkey-overlay-title="亮屏" { spawn "niri" "msg" "action" "power-on-monitors"; }
-    Mod+Ctrl+F12 allow-when-locked=true repeat=false hotkey-overlay-title="恢复显示输出" { spawn "niri" "msg" "action" "power-on-monitors"; }
+    // 显示器防黑屏主动唤醒（power-on-monitors 在 Niri 26.04 原生允许锁屏触发，无需子进程转发）
+    Mod+Ctrl+F12 repeat=false hotkey-overlay-title="恢复显示输出" { power-on-monitors; }
 
     // 音频、亮度与媒体键
     XF86AudioRaiseVolume allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" volume up"; }

@@ -20,6 +20,16 @@ import tempfile
 BASE = Path(__file__).resolve().parent.parent
 GENERATED = Path("conf/desktop-settings.kdl")
 HEADER = "// Managed by Selandia native desktop settings.\n"
+DEFAULT_MANAGED = (
+    HEADER
+    + '\ninput {\n'
+    + '    focus-follows-mouse max-scroll-amount="0%"\n'
+    + '}\n'
+)
+
+
+def _is_default_managed(contents):
+    return contents.strip() == DEFAULT_MANAGED.strip()
 DEFAULTS = {
     "keyboard_layout": "us", "keyboard_variant": "", "keyboard_options": "",
     "keyboard_repeat_delay": 250, "keyboard_repeat_rate": 40, "keyboard_numlock": True,
@@ -282,6 +292,12 @@ def read_state(*, base=None, state_path=None):
     settings, retained = _source(base)
     focus_from_source = settings["focus_follows_mouse"]
     saved = _saved(state_path)
+    if "desktop" not in saved["groups"] and not focus_from_source:
+        target = base / GENERATED
+        if saved.get("default_focus_follows_mouse") is True:
+            settings["focus_follows_mouse"] = True
+        elif not saved.get("hash") and target.is_file() and _is_default_managed(target.read_text()):
+            settings["focus_follows_mouse"] = True
     for values in saved["groups"].values():
         settings.update(values)
     custom_keymap = any(node["name"] == "file" for node in retained["xkb"])
@@ -293,7 +309,7 @@ def _literal(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def render_settings(groups, retained=None):
+def render_settings(groups, retained=None, *, default_focus_follows_mouse=False):
     retained = retained or {"keyboard": [], "xkb": [], "mouse": [], "touchpad": []}
     lines = [HEADER]
     for group, values in groups.items():
@@ -343,6 +359,8 @@ def render_settings(groups, retained=None):
             lines.append(f"    {key.replace('_', '-')} {{ {'on' if values[key] else 'off'}; width {values[key + '_width']}; }}")
         lines.extend(["}", "cursor {", f"    xcursor-size {values['cursor_size']}",
                       f"    hide-when-typing {_literal(values['cursor_hide_when_typing'])}", "}", ""])
+    elif default_focus_follows_mouse:
+        lines.extend(["input {", '    focus-follows-mouse max-scroll-amount="0%"', "}", ""])
     # A file accepts one input node; both pages share that node.
     nodes = _nodes("\n".join(lines))
     input_nodes = [node for node in nodes if node["name"] == "input"]
@@ -446,9 +464,13 @@ def _commit(group, values, base, state_path):
         if saved.get("hash"):
             if _digest(old) != saved["hash"]:
                 raise RuntimeError(_error("Generated settings were edited manually; edits preserved", "生成的设置已被手动修改，已保留改动"))
-        elif any(line.strip() and not line.lstrip().startswith("//") for line in old.splitlines()):
+        elif not _is_default_managed(old) and any(line.strip() and not line.lstrip().startswith("//") for line in old.splitlines()):
             raise RuntimeError(_error("Existing desktop settings are not managed; edits preserved", "已有桌面设置不受面板管理，已保留改动"))
         source, retained = _source(base)
+        had_default_focus = bool(
+            saved.get("default_focus_follows_mouse")
+            or (not saved.get("hash") and _is_default_managed(old))
+        )
         if values is not None:
             if group == "desktop" and source["focus_follows_mouse"] and not values["focus_follows_mouse"]:
                 raise ValueError(_error("Focus follows mouse is enabled in your original input config. Remove that rule there to disable it; Niri cannot unset it from an include.",
@@ -458,7 +480,16 @@ def _commit(group, values, base, state_path):
             saved["groups"][group] = values
         else:
             saved["groups"].pop(group, None)
-        contents = render_settings(saved["groups"], retained)
+        if group == "desktop":
+            saved.pop("default_focus_follows_mouse", None)
+            keep_default_focus = False
+        else:
+            keep_default_focus = bool(had_default_focus and "desktop" not in saved["groups"] and not source["focus_follows_mouse"])
+            if keep_default_focus:
+                saved["default_focus_follows_mouse"] = True
+            else:
+                saved.pop("default_focus_follows_mouse", None)
+        contents = render_settings(saved["groups"], retained, default_focus_follows_mouse=keep_default_focus)
         main = (base / "config.kdl").read_text()
         nodes = _nodes(main)
         positions = [index for index, node in enumerate(nodes)

@@ -1,2 +1,6 @@
 // Managed by Selandia native desktop settings.
 
+input {
+    focus-follows-mouse max-scroll-amount="0%"
+}
+

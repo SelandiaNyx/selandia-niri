@@ -2,9 +2,9 @@
 // 不启动后台服务、不更新 D-Bus/systemd 环境。
 include "conf/input.kdl"
 include "conf/appearance.kdl"
-include optional=true "theme/theme.kdl"
 include "conf/workspaces.kdl"
 include "conf/windows.kdl"
+include optional=true "theme/theme.kdl"
 include "conf/binds.kdl"
 prefer-no-csd
 hotkey-overlay { skip-at-startup; }

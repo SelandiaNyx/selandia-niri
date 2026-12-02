@@ -12,14 +12,14 @@ input {
         scroll-method "two-finger"
     }
     mouse { accel-profile "flat"; }
-    // 仅移入可见窗口时跟随焦点，不因鼠标经过而横向滚屏。
-    focus-follows-mouse max-scroll-amount="0%"
+    // focus-follows-mouse 统一交由 conf/desktop-settings.kdl 托管，以便控制中心真实开关（Niri 26.04 无法从后续 include 取消基础文件中的 focus-follows-mouse）。
     workspace-auto-back-and-forth
 }
 
 cursor {
     xcursor-theme "Bibata-Modern-Classic"
     xcursor-size 24
+    // 注意：部分 Wine 原生 Wayland 游戏在启用 hide-when-typing 时可能出现视角跳变，可在控制中心桌面设置关闭。
     hide-when-typing
 }
 
