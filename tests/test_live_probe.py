@@ -212,6 +212,7 @@ class LiveProbeUnitTests(unittest.TestCase):
                               side_effect=lambda sid, txt, **_kw: saved.append((sid, txt)) or {"ok": True}), \
                  patch.object(polkit_helper, "systemctl_system",
                               side_effect=lambda act, unit, **_kw: sys_cmds.append((act, unit)) or ""), \
+                 patch.object(tweaks, "_wait_scx_convergence", return_value=(True, "cosmos_1.1.8")), \
                  patch.object(tweaks, "Path", side_effect=lambda p: fake_scx if str(p) == "/etc/default/scx" else Path(p)):
                 ok, _msg = tweaks.set_scx_scheduler("scx_cosmos")
                 self.assertTrue(ok)
@@ -219,6 +220,90 @@ class LiveProbeUnitTests(unittest.TestCase):
         self.assertIn("SCX_SCHEDULER=scx_cosmos", saved[0][1])
         self.assertIn("SCX_FLAGS='-s 700'", saved[0][1])
         self.assertTrue(any(unit == "scx.service" for _act, unit in sys_cmds))
+
+    def test_scx_convergence_waits_for_delayed_bpf_load_and_skips_redundant_write(self):
+        with tempfile.TemporaryDirectory(prefix="selandia-scx-wait-") as tmp:
+            sysfs = Path(tmp) / "sched_ext"
+            (sysfs / "root").mkdir(parents=True)
+            state_p = sysfs / "state"
+            ops_p = sysfs / "root/ops"
+            state_p.write_text("disabled\n", encoding="utf-8")
+            ops_p.write_text("", encoding="utf-8")
+
+            polls = [0]
+            def fake_sleep(_dt):
+                polls[0] += 1
+                if polls[0] >= 2:
+                    state_p.write_text("enabled\n", encoding="utf-8")
+                    ops_p.write_text("lavd_1.1.5_x86_64_unknown_linux_gnu\n", encoding="utf-8")
+
+            with patch("time.sleep", side_effect=fake_sleep):
+                ok, ops = tweaks._wait_scx_convergence(
+                    "scx_lavd",
+                    installed={"scx_lavd", "scx_cosmos"},
+                    timeout=2.0,
+                    interval=0.05,
+                    sysfs_root=sysfs,
+                )
+            self.assertTrue(ok)
+            self.assertIn("lavd_1.1.5", ops)
+
+            # When /etc/default/scx already contains SCX_SCHEDULER=scx_lavd, skip duplicate save_config pkexec call.
+            fake_scx = Path(tmp) / "scx"
+            fake_scx.write_text("SCX_SCHEDULER=scx_lavd\n", encoding="utf-8")
+            saved_calls: list[str] = []
+            with patch.object(live_probe, "installed_scx_names", return_value=["scx_lavd"]), \
+                 patch.object(tweaks.shutil, "which", return_value="/usr/bin/scx_lavd"), \
+                 patch.object(cfg_be, "save_config", side_effect=lambda sid, *_a, **_kw: saved_calls.append(sid)), \
+                 patch.object(polkit_helper, "systemctl_system", return_value=""), \
+                 patch.object(tweaks, "_wait_scx_convergence", return_value=(True, "lavd_1.1.5")), \
+                 patch.object(tweaks, "Path", side_effect=lambda p: fake_scx if str(p) == "/etc/default/scx" else Path(p)):
+                ok2, _msg2 = tweaks.set_scx_scheduler("scx_lavd")
+            self.assertTrue(ok2)
+            self.assertEqual(saved_calls, [])
+
+    def test_config_hot_reload_handlers_and_nm_reapply(self):
+        with tempfile.TemporaryDirectory(prefix="selandia-hotcfg-") as tmp:
+            cfg = Path(tmp)
+            pw = cfg / "pipewire/pipewire.conf.d/90-selandia-audio.conf"
+            pw.parent.mkdir(parents=True)
+            pw.write_text("context.properties = {\n    default.clock.rate = 96000\n    default.clock.quantum = 256\n}\n")
+            proxy = cfg / "environment.d/95-selandia-proxy.conf"
+            proxy.parent.mkdir(parents=True)
+            proxy.write_text("http_proxy=http://127.0.0.1:7897\nno_proxy=localhost\n")
+            cmds: list[list[str]] = []
+            ok_res = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg)}), \
+                 patch.object(cfg_be.shutil, "which", return_value="/usr/bin/tool"), \
+                 patch.object(cfg_be.subprocess, "run", side_effect=lambda cmd, **_kw: (cmds.append(cmd), ok_res)[1]):
+                ok_pw, _ = cfg_be.reload_config("desk.pipewire")
+                ok_px, _ = cfg_be.reload_config("desk.proxy")
+            self.assertTrue(ok_pw)
+            self.assertTrue(ok_px)
+            self.assertIn(["pw-metadata", "-n", "settings", "0", "clock.force-rate", "96000"], cmds)
+            self.assertIn(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", "256"], cmds)
+            self.assertTrue(any(c[:3] == ["systemctl", "--user", "set-environment"] and "http_proxy=http://127.0.0.1:7897" in c for c in cmds))
+
+            with patch.object(polkit_helper, "apply_sysctl_file", return_value="") as m_sys, \
+                 patch.object(polkit_helper, "reload_udev_pci", return_value="") as m_udev:
+                self.assertTrue(cfg_be.reload_config("sys.sysctl_zram")[0])
+                self.assertTrue(cfg_be.reload_config("sys.udev_arc")[0])
+            m_sys.assert_called_once_with("/etc/sysctl.d/99-selandia-zram.conf")
+            m_udev.assert_called_once()
+
+            # NetworkManager policy should prefer zero-drop `nmcli device reapply` before `connection up`.
+            nm_cmds: list[list[str]] = []
+            def fake_nm(cmd, **_kw):
+                nm_cmds.append(cmd)
+                if cmd[:3] == ["nmcli", "-t", "-f"]:
+                    return type("R", (), {"returncode": 0, "stdout": "uuid-1:802-3-ethernet:enp5s0\n", "stderr": ""})()
+                return ok_res
+            with patch.object(tweaks.shutil, "which", return_value="/usr/bin/nmcli"), \
+                 patch.object(tweaks.subprocess, "run", side_effect=fake_nm):
+                ok_nm, _ = tweaks.apply_nm_policy(dns_preset="cloudflare")
+            self.assertTrue(ok_nm)
+            self.assertIn(["nmcli", "device", "reapply", "enp5s0"], nm_cmds)
+            self.assertFalse(any(c[:3] == ["nmcli", "connection", "up"] for c in nm_cmds))
 
     def test_notif_focus_mode_maps_gaming_auto_dnd_to_live_gaming(self):
         fake_dnd_on = type("Res", (), {"returncode": 0, "stdout": "true", "stderr": ""})()

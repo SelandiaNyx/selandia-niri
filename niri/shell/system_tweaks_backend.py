@@ -371,27 +371,32 @@ def notify_bar_prefs_changed() -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 # 5. NetworkManager Link Policy & Session Proxy Environment
 # ---------------------------------------------------------------------------
-def _active_nm_connection() -> str | None:
+def _active_nm_connection_info() -> tuple[str | None, str | None]:
     if not shutil.which("nmcli"):
-        return None
+        return None, None
     try:
-        res = subprocess.run(["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show", "--active"],
+        res = subprocess.run(["nmcli", "-t", "-f", "UUID,TYPE,DEVICE", "connection", "show", "--active"],
                              capture_output=True, text=True, timeout=4)
         for line in res.stdout.splitlines():
             parts = line.split(":")
             if len(parts) >= 2 and parts[1] in ("802-3-ethernet", "802-11-wireless", "ethernet", "wifi"):
-                return parts[0]
+                dev = parts[2] if len(parts) >= 3 and parts[2] else None
+                return parts[0], dev
     except (OSError, subprocess.SubprocessError):
         pass
-    return None
+    return None, None
+
+
+def _active_nm_connection() -> str | None:
+    return _active_nm_connection_info()[0]
 
 
 def apply_nm_policy(*, metered: bool | None = None, dns_preset: str | None = None,
                     ipv6_mode: str | None = None) -> tuple[bool, str]:
-    """Modify active NetworkManager connection (metered / DNS preset / IPv6)."""
+    """Modify active NetworkManager connection (metered / DNS preset / IPv6) with zero-drop reapply first."""
     if not shutil.which("nmcli"):
         return False, tr("NetworkManager (nmcli) is unavailable", "NetworkManager 不可用")
-    uuid = _active_nm_connection()
+    uuid, device = _active_nm_connection_info()
     if not uuid:
         return False, tr("No active Ethernet/Wi-Fi connection", "当前没有活动的网络接口")
     args = ["nmcli", "connection", "modify", uuid]
@@ -413,8 +418,14 @@ def apply_nm_policy(*, metered: bool | None = None, dns_preset: str | None = Non
         res = subprocess.run(args, capture_output=True, text=True, timeout=6)
         if res.returncode != 0:
             return False, (res.stderr or res.stdout).strip()[:180] or tr("nmcli update failed", "网络策略更新失败")
-        subprocess.run(["nmcli", "connection", "up", uuid], capture_output=True, text=True, timeout=8, check=False)
-        return True, tr("Active connection policy applied", "已应用至当前活动网络连接")
+        reapplied = False
+        if device:
+            reapply_res = subprocess.run(["nmcli", "device", "reapply", device],
+                                         capture_output=True, text=True, timeout=6, check=False)
+            reapplied = reapply_res.returncode == 0
+        if not reapplied:
+            subprocess.run(["nmcli", "connection", "up", uuid], capture_output=True, text=True, timeout=8, check=False)
+        return True, tr("Active connection policy applied live", "已实时应用至当前活动网络连接")
     except (OSError, subprocess.SubprocessError) as err:
         return False, str(err)
 
@@ -720,7 +731,72 @@ def set_swappiness(value: int, *, persist: bool | None = None) -> tuple[bool, st
         return False, str(err)
 
 
-def set_scx_scheduler(scheduler: str) -> tuple[bool, str]:
+def _wait_scx_convergence(
+    target: str,
+    *,
+    installed: set[str],
+    timeout: float = 6.0,
+    interval: float = 0.1,
+    sysfs_root: Path | None = None,
+) -> tuple[bool, str]:
+    """Wait for ``scx.service`` (Type=simple) to finish BPF load/unload in ``/sys/kernel/sched_ext``."""
+    import time
+    import live_probe
+
+    root = Path("/sys/kernel/sched_ext") if sysfs_root is None else Path(sysfs_root)
+    state_path = root / "state"
+    ops_path = root / "root/ops"
+    if not state_path.is_file():
+        return True, ""
+
+    started = time.monotonic()
+    deadline = started + max(0.0, float(timeout))
+    state = ""
+    ops = ""
+    while True:
+        try:
+            state = state_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            state = ""
+        try:
+            ops = ops_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            ops = ""
+
+        if target == "disabled":
+            if state != "enabled":
+                return True, "disabled"
+        else:
+            if state == "enabled" and live_probe.parse_scx_ops(ops, installed) == target:
+                return True, ops
+            if time.monotonic() - started >= 0.4 and shutil.which("systemctl"):
+                try:
+                    st_res = subprocess.run(
+                        ["systemctl", "is-active", "scx.service"],
+                        capture_output=True, text=True, timeout=2,
+                    )
+                    if st_res.stdout.strip() == "failed":
+                        return False, tr(
+                            f"scx.service failed to start {target}; inspect journalctl -u scx.service",
+                            f"scx.service 启动 {target} 失败，请检查 journalctl -u scx.service",
+                        )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+
+    if target == "disabled":
+        return False, tr("Timed out waiting for sched_ext to unload", "等待 sched_ext 卸载超时")
+    return False, tr(
+        f"Timed out waiting for {target} to load (current: {state or 'disabled'} / {ops or 'none'})",
+        f"等待 {target} 加载超时（当前状态：{state or 'disabled'} / {ops or '无'}）",
+    )
+
+
+def set_scx_scheduler(scheduler: str, *, wait_timeout: float = 6.0) -> tuple[bool, str]:
     """Write ``SCX_SCHEDULER=<name>`` into ``/etc/default/scx`` and enable/restart ``scx.service``."""
     import config_files_backend as cfg_be
     import config_structured
@@ -730,6 +806,10 @@ def set_scx_scheduler(scheduler: str) -> tuple[bool, str]:
     if scheduler == "disabled":
         try:
             polkit_helper.systemctl_system("disable", "scx.service", now=True)
+            if wait_timeout > 0:
+                ok_wait, detail = _wait_scx_convergence("disabled", installed=set(), timeout=wait_timeout)
+                if not ok_wait:
+                    return False, detail
             return True, tr("Restored default Linux EEVDF scheduler", "已恢复内核默认 EEVDF 调度器")
         except Exception as err:
             return False, str(err)
@@ -744,7 +824,8 @@ def set_scx_scheduler(scheduler: str) -> tuple[bool, str]:
         scx_path = Path("/etc/default/scx")
         orig = scx_path.read_text(encoding="utf-8", errors="replace") if scx_path.is_file() else ""
         rendered = config_structured.scx_render(scheduler, orig_text=orig)
-        cfg_be.save_config("sys.scx", rendered, auto_reload=False)
+        if rendered != orig:
+            cfg_be.save_config("sys.scx", rendered, auto_reload=False)
 
         is_enabled = False
         is_active = False
@@ -763,6 +844,10 @@ def set_scx_scheduler(scheduler: str) -> tuple[bool, str]:
         else:
             polkit_helper.systemctl_system("enable", "scx.service")
             polkit_helper.systemctl_system("restart", "scx.service")
+        if wait_timeout > 0:
+            ok_wait, detail = _wait_scx_convergence(scheduler, installed=installed, timeout=wait_timeout)
+            if not ok_wait:
+                return False, detail
         return True, tr(f"sched_ext service active ({scheduler})", f"已切换并启动 sched_ext 调度器（{scheduler}）")
     except Exception as err:
         return False, str(err)

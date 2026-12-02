@@ -19,10 +19,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 import appearance
 from theme_palettes import _contrast_mix, _mix, preset_label
@@ -352,6 +354,10 @@ def render_fish_conf(settings: dict | None = None) -> str:
         "end\n"
         "\n"
         "__selandia_miku_apply_colors\n"
+        "\n"
+        "function __selandia_miku_theme_watch --on-variable __selandia_miku_theme_gen\n"
+        "    __selandia_miku_apply_colors\n"
+        "end\n"
         "\n"
         "# fish_frozen_theme.fish sorts after 90-*; re-apply once right as it finishes loading\n"
         "# so both `fish -i -c` and interactive sessions inherit our palette before config.fish.\n"
@@ -912,6 +918,47 @@ def _reload_cava() -> list[str]:
         return [f"cava reload skipped: {error}"]
 
 
+def _reload_btop() -> list[str]:
+    """Signal running btop instances with SIGUSR2 to reload config & theme live."""
+    try:
+        subprocess.run(
+            ["pkill", "-USR2", "-x", "btop"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return []
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [f"btop reload skipped: {error}"]
+
+
+def _reload_fish() -> list[str]:
+    """Notify all open interactive Fish shells via universal variable event (zero restart)."""
+    if not shutil.which("fish"):
+        return []
+    try:
+        token = str(time.time_ns())
+        subprocess.run(
+            ["fish", "-c", f"set -U __selandia_miku_theme_gen {token}"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return []
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [f"fish reload skipped: {error}"]
+
+
+def _reload_live_terminals() -> list[str]:
+    warnings: list[str] = []
+    warnings.extend(_reload_cava())
+    warnings.extend(_reload_btop())
+    warnings.extend(_reload_fish())
+    return warnings
+
+
 def apply(
     settings: dict | None = None,
     *,
@@ -1033,7 +1080,7 @@ def apply(
 
     warnings: list[str] = []
     if reload and cfg_root == config_directory():
-        warnings.extend(_reload_cava())
+        warnings.extend(_reload_live_terminals())
 
     return {
         "applied": True,
@@ -1177,7 +1224,7 @@ def restore(
         _commit_batch(writes, unlinks=unlinks)
 
     if reload and cfg_root == config_directory():
-        warnings.extend(_reload_cava())
+        warnings.extend(_reload_live_terminals())
 
     return {
         "restored": True,

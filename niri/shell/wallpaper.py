@@ -682,15 +682,38 @@ def activate(path, mode="live", *, assets="", handoff=None, expected=None, rotat
             settings = with_playlist(settings, rotation)
         commit_settings(before, settings, (lambda: handoff(load_settings())) if handoff else restart_renderer)
     warnings = wallpaper_options.notices(item, mode, settings["display"])
+    owner = getattr(handoff, "__self__", None)
+    if owner is not None and getattr(owner, "_game_muted", False):
+        owner._pending_theme_seed = seed
+    else:
+        warnings.extend(_apply_wallpaper_theme_seed(seed))
+    return {"item": item, "warnings": warnings}
+
+
+def _apply_wallpaper_theme_seed(seed: str) -> list[str]:
+    """Apply extracted wallpaper dominant color when wallpaper_colors is enabled."""
+    warnings: list[str] = []
     import appearance
     values = appearance.load_settings()
-    if values["wallpaper_colors"]:
-        try:
-            appearance.apply_settings({**values, "wallpaper_seed": seed})
-            subprocess.run([str(BASE / "scripts/desktop"), "theme-reload"], check=True, capture_output=True, timeout=25)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            warnings.append(tr("Wallpaper changed; theme update failed: ", "壁纸已更换；主题更新失败：") + str(error))
-    return {"item": item, "warnings": warnings}
+    if not values.get("wallpaper_colors"):
+        return warnings
+    if values.get("wallpaper_seed") == seed:
+        return warnings
+    try:
+        appearance.apply_settings({**values, "wallpaper_seed": seed})
+        subprocess.run([str(BASE / "scripts/desktop"), "theme-reload"], check=True, capture_output=True, timeout=25)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        warnings.append(tr("Wallpaper changed; theme update failed: ", "壁纸已更换；主题更新失败：") + str(error))
+    return warnings
+
+
+def set_game_mute(muted: bool):
+    """Temporarily mute or unmute live wallpaper audio while a game is in the foreground."""
+    flag = bool(muted)
+    remote = wallpaper_remote.request("set_game_mute", muted=flag)
+    if remote is not wallpaper_remote.NO_SERVICE:
+        return remote
+    return False
 
 
 def commit_settings(before, after, apply):
@@ -1330,6 +1353,18 @@ class PlaylistRenderer:
         self.display = dict(wallpaper_options.DISPLAY)
         self.applied = set()
         self._paused = False
+        self._game_muted = False
+        self._pending_theme_seed = None
+
+    @property
+    def game_muted(self) -> bool:
+        return bool(self._game_muted)
+
+    def effective_audio(self, settings: dict) -> dict:
+        audio = dict(settings["audio"])
+        if self._game_muted:
+            audio["muted"] = True
+        return audio
 
     @staticmethod
     def stop(child):
@@ -1347,6 +1382,28 @@ class PlaylistRenderer:
             except ProcessLookupError:
                 pass
             child.wait(timeout=2)
+
+    @staticmethod
+    def _mpv_command(ipc_path, *args, timeout: float = 0.5) -> bool:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(timeout)
+                client.connect(str(ipc_path))
+                client.sendall((json.dumps({"command": list(args), "request_id": 1}) + "\n").encode())
+                data = bytearray()
+                while len(data) < 65536:
+                    part = client.recv(4096)
+                    if not part:
+                        break
+                    data.extend(part)
+                    while b"\n" in data:
+                        line, _, data = data.partition(b"\n")
+                        reply = json.loads(line)
+                        if reply.get("request_id") == 1:
+                            return reply.get("error") == "success"
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return False
 
     @staticmethod
     def property(path, name):
@@ -1372,14 +1429,11 @@ class PlaylistRenderer:
 
     @staticmethod
     def _set_mpv_pause(ipc_path, paused: bool) -> bool:
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(.25)
-                client.connect(str(ipc_path))
-                client.sendall((json.dumps({"command": ["set_property", "pause", bool(paused)]}) + "\n").encode())
-                return True
-        except OSError:
-            return False
+        return PlaylistRenderer._mpv_command(ipc_path, "set_property", "pause", bool(paused), timeout=0.25)
+
+    @staticmethod
+    def _set_mpv_mute(ipc_path, muted: bool) -> bool:
+        return PlaylistRenderer._mpv_command(ipc_path, "set_property", "mute", bool(muted), timeout=0.25)
 
     def apply_pause_state(self, paused: bool) -> None:
         self._paused = bool(paused)
@@ -1393,6 +1447,123 @@ class PlaylistRenderer:
                 os.killpg(self.renderer.pid, sig)
             except ProcessLookupError:
                 pass
+
+    def apply_game_mute(self, muted: bool, settings: dict | None = None) -> bool:
+        """Mute or unmute live wallpaper audio for foreground games without altering saved preferences."""
+        self._game_muted = bool(muted)
+        current = load_settings() if settings is None else settings
+        eff = self.effective_audio(current)
+        if self.renderer is not None and self.renderer.poll() is None:
+            if self.record and self.record.get("kind") == "video" and self.ipc:
+                self._set_mpv_mute(self.ipc, eff["muted"])
+            if self.record and self.record.get("audio_available"):
+                wallpaper_audio.sync_streams(self.renderer.pid, eff, fields=("muted",))
+        if not self._game_muted and self._pending_theme_seed is not None:
+            seed = self._pending_theme_seed
+            self._pending_theme_seed = None
+            _apply_wallpaper_theme_seed(seed)
+        return self._game_muted
+
+    @staticmethod
+    def _mpv_mode_props(mode: str) -> dict:
+        return {
+            "fill": {"panscan": 1.0, "keepaspect": True, "video-unscaled": False},
+            "cover": {"panscan": 1.0, "keepaspect": True, "video-unscaled": False},
+            "stretch": {"panscan": 0.0, "keepaspect": False, "video-unscaled": False},
+            "fit": {"panscan": 0.0, "keepaspect": True, "video-unscaled": False},
+            "center": {"panscan": 0.0, "keepaspect": True, "video-unscaled": True},
+            "tile": {"panscan": 0.0, "keepaspect": True, "video-unscaled": False},
+        }.get(mode, {"panscan": 1.0, "keepaspect": True, "video-unscaled": False})
+
+    def _apply_mpv_live_props(self, ipc_path, *, eff_mode, eff_speed, wp_cfg, finite, hwdec, paused, muted) -> bool:
+        """Apply scaling, speed, color filters, loop policy, hwdec, pause & mute live via mpv IPC."""
+        mode_props = self._mpv_mode_props(eff_mode)
+        props = [
+            ("panscan", mode_props["panscan"]),
+            ("keepaspect", mode_props["keepaspect"]),
+            ("video-unscaled", mode_props["video-unscaled"]),
+            ("speed", float(eff_speed)),
+            ("brightness", int(wp_cfg.get("brightness", 0))),
+            ("contrast", int(wp_cfg.get("contrast", 0))),
+            ("saturation", int(wp_cfg.get("saturation", 0))),
+            ("hue", int(wp_cfg.get("hue", 0))),
+            ("loop-file", "no" if finite else "inf"),
+            ("keep-open", bool(finite)),
+            ("hwdec", str(hwdec)),
+            ("pause", bool(paused)),
+            ("mute", bool(muted)),
+        ]
+        for prop_name, prop_val in props:
+            if not self._mpv_command(ipc_path, "set_property", prop_name, prop_val, timeout=0.35):
+                return False
+        return True
+
+    def _try_hot_swap_video(self, item, selection, settings, config, display, ready, paused) -> bool:
+        """Update video properties or switch video -> video inside running mpvpaper via IPC (zero restart)."""
+        mon_cfg = settings.get("monitors", wallpaper_options.MONITORS)
+        if (
+            self.renderer is None
+            or self.renderer.poll() is not None
+            or not self.record
+            or self.record.get("kind") != "video"
+            or not self.ipc
+            or not selection
+            or selection.get("mode") != "live"
+            or not item
+            or item.get("type") != "video"
+            or not self.config
+            or mon_cfg.get("layout", "clone") != "clone"
+            or config[-1] != self.config[-1]
+            or bool(ready) != bool(self.record.get("audio_available"))
+        ):
+            return False
+        engine_cfg = wallpaper_options.engine(settings.get("engine"))
+        wp_raw = (settings.get("wallpaper_properties") or {}).get(selection["path"])
+        wp_cfg = wallpaper_options.normalize_wallpaper_prop_entry(wp_raw) if isinstance(wp_raw, dict) else dict(wallpaper_options.WALLPAPER_PROPS_DEFAULT)
+        eff_mode = wp_cfg["alignment"] if wp_cfg["alignment"] in wallpaper_options.MODES else display["mode"]
+        eff_speed = wp_cfg["speed"] if wp_cfg["speed"] is not None else engine_cfg.get("speed", 1.0)
+        finite = bool(settings["playlist"]["enabled"] and settings["playlist"]["trigger"] == "finished")
+        hwdec = engine_cfg.get("hwdec", "auto")
+        eff_audio = self.effective_audio(settings)
+
+        same_file = bool(
+            self.selection
+            and self.selection.get("path") == selection.get("path")
+            and self.property(self.ipc, "path") == item["file"]
+            and self.property(self.ipc, "eof-reached") is not True
+        )
+        if not same_file:
+            if not self._mpv_command(self.ipc, "loadfile", item["file"], "replace", timeout=0.6):
+                return False
+        if not self._apply_mpv_live_props(
+            self.ipc,
+            eff_mode=eff_mode,
+            eff_speed=eff_speed,
+            wp_cfg=wp_cfg,
+            finite=finite,
+            hwdec=hwdec,
+            paused=paused,
+            muted=eff_audio["muted"],
+        ):
+            return False
+        if not same_file:
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                if self.renderer.poll() is not None:
+                    return False
+                if self.property(self.ipc, "path") == item["file"] and self.property(self.ipc, "eof-reached") is not True:
+                    break
+                time.sleep(.05)
+            else:
+                return False
+        self.selection = selection
+        self.record["selection"] = selection
+        atomic_write(wallpaper_audio.runtime_path(), json.dumps(self.record).encode())
+        self.config, self.display = deepcopy(config), dict(display)
+        self._paused = bool(paused)
+        if ready:
+            wallpaper_audio.sync_streams(self.renderer.pid, eff_audio, applied=self.applied)
+        return True
 
     def replace(self, settings):
         selection = settings["selection"]
@@ -1411,6 +1582,8 @@ class PlaylistRenderer:
             return
         item = describe(selection["path"]) if selection else None
         ready = wallpaper_audio.available(wait_kind=item["type"] if item else None) if selection and selection["mode"] == "live" else False
+        if self._try_hot_swap_video(item, selection, settings, config, display, ready, paused):
+            return
         guard = renderer = overlay = None
         initialized = set()
         ipc = self.runtime / (secrets.token_hex(8) + ".sock")
@@ -1451,7 +1624,7 @@ class PlaylistRenderer:
                 if ready and item and item["type"] in ("video", "scene", "web"):
                     # Initialize each new stream once, including while readiness
                     # is pending. A saved mute must not briefly play at 100%.
-                    wallpaper_audio.sync_streams(renderer.pid, load_settings()["audio"], applied=initialized)
+                    wallpaper_audio.sync_streams(renderer.pid, self.effective_audio(load_settings()), applied=initialized)
                 if time.monotonic() >= deadline - 3:
                     if command[0] != "mpvpaper" or self.property(ipc, "path") == item["file"]:
                         break
@@ -1479,6 +1652,8 @@ class PlaylistRenderer:
             self.config, self.display = deepcopy(config), dict(display)
             renderer = guard = None
             self.apply_pause_state(paused)
+            if self.record and self.record.get("kind") == "video" and self.ipc:
+                self._set_mpv_mute(self.ipc, self.effective_audio(settings)["muted"])
             if was_paused and old_renderer is not None and old_renderer.poll() is None:
                 try:
                     os.killpg(old_renderer.pid, signal.SIGCONT)
@@ -1560,6 +1735,11 @@ def run_playlist():
             except (ImportError, OSError):
                 audio_changes = None
     def dispatch(command, values):
+        if command == "set_game_mute":
+            return supervisor.apply_game_mute(bool(values.get("muted", False)))
+        if command == "reload":
+            supervisor.replace(load_settings())
+            return True
         functions = {"activate": activate, "configure_playlist": configure_playlist,
                      "manage_playlists": manage_playlists, "configure_display": configure_display,
                      "configure_engine": configure_engine, "set_scene_properties": set_scene_properties,
@@ -1606,13 +1786,14 @@ def run_playlist():
                               and supervisor.renderer and supervisor.renderer.poll() is None)
             if live_audio:
                 ensure_audio_watch()
-                if (settings["audio"] != last_audio
+                eff_audio = supervisor.effective_audio(settings)
+                if (eff_audio != last_audio
                         or (audio_changes is not None and audio_changes.changed.is_set())
                         or now >= audio_fallback_at):
                     if audio_changes is not None:
                         audio_changes.changed.clear()
-                    wallpaper_audio.sync_streams(supervisor.renderer.pid, settings["audio"], applied=supervisor.applied)
-                    last_audio = settings["audio"]
+                    wallpaper_audio.sync_streams(supervisor.renderer.pid, eff_audio, applied=supervisor.applied)
+                    last_audio = eff_audio
                     audio_fallback_at = now + (30.0 if audio_changes is not None else 2.0)
             else:
                 last_audio = None

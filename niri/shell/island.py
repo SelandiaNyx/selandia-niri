@@ -348,7 +348,8 @@ def listen():
         from media_events import MediaChanges,RefreshGate,PlaybackClock
         import performance_backend as perf_mod
         dyn_controller=perf_mod.DynamicModeController()
-        focused_raw_window=None;gm_active=False;dyn_eval_at=0
+        fg_mute_controller=perf_mod.ForegroundGameMuteController()
+        focused_raw_window=None;gm_active=False;dyn_eval_at=0;fg_mute_at=0
         audio_changes=AudioChanges(stopping);media_changes=MediaChanges(stopping)
         audio_gate=RefreshGate(audio_changes.changed,interval=120);media_gate=RefreshGate(media_changes.changed,interval=120)
         battery_gate=RefreshGate(interval=30);bt_gate=RefreshGate(interval=10);perf_gate=RefreshGate(interval=15);gm_gate=RefreshGate(interval=5);metrics_gate=RefreshGate(interval=3);playback=PlaybackClock()
@@ -435,6 +436,14 @@ def listen():
                             payload=perf_mod.bar_payload()
                             state.update(payload)
                             policy.receive({'action':'perf',**payload},now)
+                    except Exception as error:
+                        print(str(error), file=sys.stderr)
+                if desktop_version>=0 and (snap is not None or now>=fg_mute_at):
+                    fg_mute_at=now+0.25
+                    try:
+                        mute_action=fg_mute_controller.observe(focused_raw_window,now=now)
+                        if mute_action is not None:
+                            pool.submit(perf_mod._apply_wallpaper_game_mute,mute_action)
                     except Exception as error:
                         print(str(error), file=sys.stderr)
                 if now>=settings_at:

@@ -69,6 +69,139 @@ class PlaylistPolicyTests(unittest.TestCase):
         settings['playlist'] = self.playlist(enabled=False)
         self.assertFalse(schedule.due(settings, 30000, finished=True))
 
+    def test_paused_blocks_playlist_rotation_and_perf_pause_uses_request_api(self):
+        import performance_backend as pb
+        import wallpaper_remote
+        settings = {'selection': None, 'paused': True, 'playlist': self.playlist(enabled=True, minutes=1)}
+        schedule = policy.Schedule(0)
+        self.assertFalse(schedule.due(settings, 0, finished=False))
+        self.assertFalse(schedule.due(settings, 120, finished=True))
+        settings['paused'] = False
+        self.assertTrue(schedule.due(settings, 120, finished=True))
+        with patch.object(wallpaper_remote, 'request', return_value=True) as req:
+            self.assertTrue(pb._apply_wallpaper_pause(True))
+            req.assert_called_once_with('set_paused', paused=True)
+        with patch.object(wallpaper_remote, 'request', return_value=False) as req:
+            self.assertTrue(pb._apply_wallpaper_pause(False))
+            req.assert_called_once_with('set_paused', paused=False)
+        with patch.object(wallpaper_remote, 'request', return_value=wallpaper_remote.NO_SERVICE):
+            self.assertFalse(pb._apply_wallpaper_pause(True))
+
+    def test_foreground_game_mute_controller_mutes_only_foreground_games_with_debounce(self):
+        import performance_backend as pb
+        with tempfile.TemporaryDirectory(prefix='selandia-fg-mute-') as tmp:
+            with patch.dict(os.environ, {'XDG_STATE_HOME': tmp}):
+                ctrl = pb.ForegroundGameMuteController(unmute_delay=0.5)
+                # Initial reconcile on desktop -> unmuted
+                self.assertEqual(ctrl.observe({'app_id': 'google-chrome', 'title': 'Chrome'}, now=10.0), False)
+                self.assertIsNone(ctrl.observe({'app_id': 'google-chrome', 'title': 'Chrome'}, now=10.2))
+                # Focus foreground game -> immediate mute (0s)
+                self.assertEqual(ctrl.observe({'app_id': 'cs2', 'title': 'Counter-Strike 2'}, now=11.0), True)
+                self.assertIsNone(ctrl.observe({'app_id': 'cs2', 'title': 'Counter-Strike 2'}, now=11.5))
+                # Alt-tab to browser -> debounced 0.5s then unmute
+                self.assertIsNone(ctrl.observe({'app_id': 'google-chrome', 'title': 'Chrome'}, now=12.0))
+                self.assertIsNone(ctrl.observe({'app_id': 'google-chrome', 'title': 'Chrome'}, now=12.3))
+                self.assertEqual(ctrl.observe({'app_id': 'google-chrome', 'title': 'Chrome'}, now=12.55), False)
+                # Policy off -> stays unmuted even with game focused
+                pb.set_auto_policy(gaming_mute_wallpaper=False)
+                self.assertIsNone(ctrl.observe({'app_id': 'cs2', 'title': 'Counter-Strike 2'}, now=13.0))
+
+    def test_mpvpaper_video_hot_swap_and_game_mute_never_restart_renderer(self):
+        with tempfile.TemporaryDirectory(prefix='selandia-hotswap-') as tmp:
+            root = Path(tmp)
+            with patch.dict(os.environ, XDG_STATE_HOME=str(root / 'state'),
+                            XDG_CACHE_HOME=str(root / 'cache'), XDG_RUNTIME_DIR=str(root / 'run')):
+                (root / 'run').mkdir()
+                sup = w.PlaylistRenderer()
+                fake_proc = type('Proc', (), {'pid': 4242, 'poll': lambda self: None})()
+                vid_a = root / 'a.mp4'
+                vid_b = root / 'b.mp4'
+                vid_a.write_bytes(b'a')
+                vid_b.write_bytes(b'b')
+                sel_a = {'path': str(vid_a), 'mode': 'live', 'fallback': str(root / 'f.png')}
+                sel_b = {'path': str(vid_b), 'mode': 'live', 'fallback': str(root / 'f.png')}
+                base_settings = w.normalize_settings({
+                    'selection': sel_a,
+                    'audio': {'muted': False, 'volume': 60},
+                    'playlist': {'enabled': True, 'trigger': 'finished', 'items': []},
+                })
+                sup.renderer = fake_proc
+                sup.ipc = root / 'run/fake.sock'
+                sup.selection = sel_a
+                sup.record = {'supervisor': {'pid': os.getpid()}, 'renderer': {'pid': 4242},
+                              'selection': sel_a, 'kind': 'video', 'audio_available': True}
+                sup.config = (sel_a, base_settings['display']['mode'], True,
+                              tuple(sorted(base_settings['engine'].items())), (), (), ('clone', ()))
+
+                cmds = []
+                def fake_cmd(_ipc, *args, **_kw):
+                    cmds.append(args)
+                    return True
+
+                try:
+                    next_settings = {**base_settings, 'selection': sel_b}
+                    with patch.object(w, 'describe', return_value={'type': 'video', 'file': str(vid_b), 'path': str(vid_b)}), \
+                         patch.object(w.wallpaper_audio, 'available', return_value=True), \
+                         patch.object(w.wallpaper_audio, 'sync_streams', return_value=set()) as sync, \
+                         patch.object(w.PlaylistRenderer, '_mpv_command', side_effect=fake_cmd), \
+                         patch.object(sup, 'property', side_effect=lambda _ipc, name: str(vid_b) if name == 'path' else False), \
+                         patch.object(w.subprocess, 'Popen', side_effect=AssertionError('must not respawn renderer')):
+                        sup.replace(next_settings)
+
+                    self.assertIs(sup.renderer, fake_proc)
+                    self.assertEqual(sup.selection, sel_b)
+                    self.assertIn(('loadfile', str(vid_b), 'replace'), cmds)
+
+                    # Updating display fit, speed, color filters, hwdec & playlist trigger on the SAME video
+                    # applies live via mpv IPC set_property with ZERO loadfile and ZERO renderer respawn!
+                    cmds.clear()
+                    tuned_settings = {
+                        **next_settings,
+                        'display': {'mode': 'fit', 'transition': 'instant', 'duration': 0.6},
+                        'engine': {**next_settings['engine'], 'speed': 1.5, 'hwdec': 'vaapi'},
+                        'playlist': {**next_settings['playlist'], 'trigger': 'interval'},
+                        'wallpaper_properties': {
+                            str(vid_b): {'alignment': 'stretch', 'speed': 1.25, 'brightness': 12,
+                                         'contrast': -5, 'saturation': 18, 'hue': 4, 'schemecolor': ''},
+                        },
+                    }
+                    with patch.object(w, 'describe', return_value={'type': 'video', 'file': str(vid_b), 'path': str(vid_b)}), \
+                         patch.object(w.wallpaper_audio, 'available', return_value=True), \
+                         patch.object(w.wallpaper_audio, 'sync_streams', return_value=set()), \
+                         patch.object(w.PlaylistRenderer, '_mpv_command', side_effect=fake_cmd), \
+                         patch.object(sup, 'property', side_effect=lambda _ipc, name: str(vid_b) if name == 'path' else False), \
+                         patch.object(w.subprocess, 'Popen', side_effect=AssertionError('must not respawn renderer')):
+                        sup.replace(tuned_settings)
+
+                    self.assertIs(sup.renderer, fake_proc)
+                    self.assertFalse(any(c[0] == 'loadfile' for c in cmds))
+                    self.assertIn(('set_property', 'keepaspect', False), cmds)
+                    self.assertIn(('set_property', 'speed', 1.25), cmds)
+                    self.assertIn(('set_property', 'brightness', 12), cmds)
+                    self.assertIn(('set_property', 'saturation', 18), cmds)
+                    self.assertIn(('set_property', 'loop-file', 'inf'), cmds)
+                    self.assertIn(('set_property', 'hwdec', 'vaapi'), cmds)
+
+                    # Runtime game mute mutes live without mutating saved wallpaper.json audio.muted,
+                    # and flushes deferred theme seed when leaving the foreground game.
+                    cmds.clear()
+                    sync.reset_mock()
+                    with patch.object(w, 'load_settings', return_value=next_settings), \
+                         patch.object(w.wallpaper_audio, 'sync_streams', return_value=set()) as sync2, \
+                         patch.object(w.PlaylistRenderer, '_mpv_command', side_effect=fake_cmd), \
+                         patch.object(w, '_apply_wallpaper_theme_seed', return_value=[]) as apply_seed:
+                        self.assertTrue(sup.apply_game_mute(True))
+                        self.assertIn(('set_property', 'mute', True), cmds)
+                        self.assertTrue(sync2.call_args.args[1]['muted'])
+                        self.assertFalse(next_settings['audio']['muted'])
+                        sup._pending_theme_seed = '#39c5bb'
+                        self.assertFalse(sup.apply_game_mute(False))
+                        self.assertIn(('set_property', 'mute', False), cmds)
+                        apply_seed.assert_called_once_with('#39c5bb')
+                finally:
+                    sup.renderer = None
+                    sup.close()
+
 
 class PlaylistTransactionsTests(unittest.TestCase):
     def setUp(self):

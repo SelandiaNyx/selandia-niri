@@ -171,6 +171,17 @@ def _reload_live_desktop(base: Path) -> None:
     if shutil.which("swaync-client"):
         subprocess.run(["swaync-client", "--skip-wait", "-R"], capture_output=True, text=True, timeout=3, check=False)
     try:
+        import reload_components
+        reload_components.reload_components(full=False, base=base)
+    except Exception:
+        pass
+    try:
+        import config_files_backend as cfg_be
+        cfg_be.reload_config("desk.pipewire", base=base)
+        cfg_be.reload_config("desk.proxy", base=base)
+    except Exception:
+        pass
+    try:
         import island
         import performance_backend
         island.send("reload-prefs")

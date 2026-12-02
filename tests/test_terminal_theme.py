@@ -402,6 +402,21 @@ class TerminalThemeTests(unittest.TestCase):
         journal = json.loads(self.state.read_text(encoding="utf-8"))
         self.assertIsNone(journal["bashrc"])
 
+    def test_live_hot_reload_markers_and_signals(self):
+        from unittest.mock import patch
+        parsed = tomllib.loads(appearance.render_files({"preset": "miku_blueprint"})["alacritty.toml"])
+        self.assertTrue(parsed["general"]["live_config_reload"])
+        fish_conf = terminal_theme.render_fish_conf({"preset": "miku_blueprint"})
+        self.assertIn("function __selandia_miku_theme_watch --on-variable __selandia_miku_theme_gen", fish_conf)
+        calls = []
+        with patch.object(terminal_theme.subprocess, "run", side_effect=lambda cmd, **_kw: calls.append(cmd)), \
+             patch.object(terminal_theme.shutil, "which", return_value="/usr/bin/fish"):
+            warnings = terminal_theme._reload_live_terminals()
+        self.assertEqual(warnings, [])
+        self.assertIn(["pkill", "-USR2", "-x", "cava"], calls)
+        self.assertIn(["pkill", "-USR2", "-x", "btop"], calls)
+        self.assertTrue(any(c[:2] == ["fish", "-c"] and "__selandia_miku_theme_gen" in c[2] for c in calls))
+
     def test_cli_status_and_invalid_args(self):
         self.assertEqual(terminal_theme.main(["--bogus"]), 2)
         env = {

@@ -224,7 +224,7 @@ class Schedule:
         key = (repr(settings['selection']), repr(playlist), repr(settings.get('rating_filter')), repr(settings.get('ratings')))
         if key != self.key:
             self.key, self.changed_at = key, now
-        if not playlist['enabled'] or not eligible(playlist, allowed) or now < self.retry_at:
+        if settings.get('paused') or not playlist['enabled'] or not eligible(playlist, allowed) or now < self.retry_at:
             return False
         interval = playlist.get('seconds', playlist['minutes'] * 60)
         return now - self.changed_at >= interval if playlist['trigger'] == 'timer' else finished

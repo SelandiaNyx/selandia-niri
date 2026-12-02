@@ -326,14 +326,42 @@ def eww_environment(helper,directory):
     return environment
 
 
+def _write_exclusive_zone(directory, size):
+    value = str(max(0, reserved_height(size) - 12))
+    tmp = directory / 'exclusive_zone.tmp'
+    tmp.write_text(value + '\n', encoding='utf-8')
+    os.replace(tmp, directory / 'exclusive_zone')
+
+
+def _write_runtime_info(directory, runtime_info, *, daemon_pid, font_size, language, reload_seq):
+    appearance_path = directory / 'runtime.json'
+    appearance_path.write_text(json.dumps({
+        'base': str(BASE.resolve()),
+        'config': str(directory),
+        'geometry': str(directory / 'geometry'),
+        'ready': True,
+        'daemon_pid': daemon_pid,
+        'supervisor_pid': os.getpid(),
+        'font_size': font_size,
+        'language': language,
+        'reload_seq': reload_seq,
+    }))
+    os.chmod(appearance_path, 0o600)
+    os.replace(appearance_path, runtime_info)
+
+
 def run():
     component_preferences.effective('bar')
     child=None;stopping=[False];failure=None
     stopped=threading.Event()
+    reload_requested=threading.Event()
     def stop(*_):
         stopping[0]=True
         stopped.set()
         if child and child.poll() is None:child.terminate()
+    def request_reload(*_):
+        reload_requested.set()
+        stopped.set()
     for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,stop)
     runtime=Path(os.environ.get('XDG_RUNTIME_DIR',f'/run/user/{os.getuid()}'))
     with tempfile.TemporaryDirectory(prefix='selandia-eww-',dir=runtime) as temporary:
@@ -353,6 +381,7 @@ def run():
             import appearance
             settings=load_settings()
             appearance.apply_settings(settings,bar='eww')
+            _write_exclusive_zone(directory, settings['font_size'])
             text,names=render(previous,size=settings['font_size'])
             (directory/'eww.yuck').write_text(text)
             (directory/'eww.css').write_text('@import '+json.dumps(str(BASE/'theme/eww.css'))+';\n')
@@ -368,34 +397,59 @@ def run():
             deadline=time.monotonic()+10
             while not bridge_alive() and time.monotonic()<deadline:time.sleep(.1)
             if not bridge_alive():raise RuntimeError('Island event bridge did not become ready')
-            appearance_path.write_text(json.dumps({'config':str(directory),'geometry':str(directory/'geometry'),
-                                                  'ready':True,'daemon_pid':child.pid,'supervisor_pid':os.getpid()}))
-            os.chmod(appearance_path,0o600);os.replace(appearance_path,runtime_info)
+            reload_seq=0
+            _write_runtime_info(directory, runtime_info, daemon_pid=child.pid,
+                                font_size=settings['font_size'], language=i18n.get_language(), reload_seq=reload_seq)
+            signal.signal(signal.SIGUSR1, request_reload)
             component_preferences.health('eww-ready')
             expected=hashlib.sha256((directory/'eww.yuck').read_bytes()).digest()
             last_check=time.monotonic()
+            def live_reload(target_outputs, *, outputs_changed=False):
+                nonlocal expected, previous, reload_seq
+                cur_size=load_settings()['font_size']
+                cur_lang=i18n.get_language()
+                _write_exclusive_zone(directory, cur_size)
+                new_text,new_names=render(target_outputs,size=cur_size)
+                (directory/'eww.yuck').write_text(new_text)
+                (directory/'eww.css').write_text('@import '+json.dumps(str(BASE/'theme/eww.css'))+';\n')
+                expected=hashlib.sha256(new_text.encode()).digest()
+                if outputs_changed:
+                    client(directory,'close-all')
+                client(directory,'reload')
+                if new_names:
+                    active=client(directory,'active-windows')
+                    actual={line.partition(':')[0].strip() for line in active.stdout.splitlines()} if active.returncode==0 else set()
+                    if outputs_changed or actual!=set(new_names):
+                        open_windows(directory,new_names,child)
+                    deadline=time.monotonic()+10
+                    while not stopping[0] and not bridge_alive() and time.monotonic()<deadline:
+                        if reload_requested.is_set():
+                            break
+                        time.sleep(.1)
+                    if not stopping[0] and not bridge_alive():
+                        raise RuntimeError('Island event bridge did not become ready')
+                reload_seq+=1
+                _write_runtime_info(directory, runtime_info, daemon_pid=child.pid,
+                                    font_size=cur_size, language=cur_lang, reload_seq=reload_seq)
+                previous=target_outputs
             while not stopping[0] and child.poll() is None:
                 if stopped.wait(1):
-                    break
+                    if stopping[0]:
+                        break
+                    stopped.clear()
+                if reload_requested.is_set():
+                    reload_requested.clear()
+                    current=outputs()
+                    live_reload(current, outputs_changed=(current!=previous))
+                    last_check=time.monotonic()
+                    continue
                 if time.monotonic()-last_check>=10:
                     last_check=time.monotonic()
                     if hashlib.sha256((directory/'eww.yuck').read_bytes()).digest()!=expected:raise RuntimeError('Eww runtime configuration changed unexpectedly')
                     if previous and not bridge_alive():raise RuntimeError('Island event bridge stopped')
                     current=outputs()
                     if current!=previous:
-                        text,names=render(current,size=load_settings()['font_size'])
-                        (directory/'eww.yuck').write_text(text)
-                        expected=hashlib.sha256(text.encode()).digest()
-                        client(directory,'close-all')
-                        client(directory,'reload')
-                        if names:
-                            open_windows(directory,names,child)
-                            deadline=time.monotonic()+10
-                            while not stopping[0] and not bridge_alive() and time.monotonic()<deadline:
-                                stopped.wait(.1)
-                            if not stopping[0] and not bridge_alive():
-                                raise RuntimeError('Island event bridge did not become ready')
-                        previous=current
+                        live_reload(current, outputs_changed=True)
             if not stopping[0]:raise RuntimeError('Eww daemon stopped unexpectedly')
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
             if child and child.poll() is None:child.terminate()

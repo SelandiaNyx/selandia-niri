@@ -102,7 +102,14 @@ unsafe fn update(widget:*mut c_void) {
         let mut actual_exclusive_zone=0;
         if gtk_layer_is_layer_window(widget)!=0 {
             let target=if kind=="island" {
-                env::var("SELANDIA_EWW_EXCLUSIVE_ZONE").ok().and_then(|v| v.parse::<i32>().ok()).filter(|&v| v>0).unwrap_or(0)
+                let from_file=env::var_os("SELANDIA_EWW_GEOMETRY")
+                    .and_then(|root| PathBuf::from(root).parent().map(|p| p.join("exclusive_zone")))
+                    .and_then(|path| fs::read_to_string(path).ok())
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .filter(|&v| v>0);
+                from_file.or_else(|| {
+                    env::var("SELANDIA_EWW_EXCLUSIVE_ZONE").ok().and_then(|v| v.parse::<i32>().ok()).filter(|&v| v>0)
+                }).unwrap_or(0)
             } else {
                 -1
             };

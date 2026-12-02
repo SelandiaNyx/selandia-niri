@@ -25,11 +25,14 @@ class ReloadTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="selandia-reload-")
         self.addCleanup(temporary.cleanup)
-        self.environment = patch.dict(os.environ, {"XDG_STATE_HOME": temporary.name, "LC_ALL": "C.UTF-8"})
+        self.environment = patch.dict(
+            os.environ,
+            {"XDG_STATE_HOME": temporary.name, "XDG_RUNTIME_DIR": temporary.name, "LC_ALL": "C.UTF-8"},
+        )
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.calls = []
-        self.states = {"notifications": "active", "waybar": "active"}
+        self.states = {"notifications": "active", "waybar": "active", "wallpaper": "active"}
         self.failures = set()
         self.masked = set()
         self.css = patch.object(reload, "validate_css")
@@ -162,6 +165,72 @@ class ReloadTests(unittest.TestCase):
         second.join(timeout=3)
         self.assertEqual(started, ["first", "second"])
         self.assertEqual(errors, [])
+
+    def test_theme_reload_hot_reloads_eww_css_without_restarting_service_when_font_unchanged(self):
+        import signal
+        with tempfile.TemporaryDirectory(prefix="selandia-eww-hot-") as tmp:
+            runtime = Path(tmp)
+            cfg = runtime / "selandia-eww-cfg"
+            cfg.mkdir()
+            css_file = cfg / "eww.css"
+            css_file.write_text("@import \"/old\";\n", encoding="utf-8")
+            base = runtime / "niri"
+            (base / "theme").mkdir(parents=True)
+            rt_file = runtime / "selandia-eww-runtime.json"
+            rt_file.write_text(
+                json.dumps({
+                    "base": str(base.resolve()),
+                    "config": str(cfg),
+                    "ready": True,
+                    "daemon_pid": os.getpid(),
+                    "supervisor_pid": os.getpid() + 100000,
+                    "font_size": 14.0,
+                    "language": "en_US",
+                    "reload_seq": 3,
+                }),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}), \
+                 patch.object(reload, "load_settings", return_value={"font_size": 14.0}), \
+                 patch.object(reload.i18n, "get_language", return_value="en_US"):
+                reload.reload_components(full=False, base=base)
+                self.assertFalse(any("restart" in call for call in self.calls))
+                self.assertIn(str(base / "theme/eww.css"), css_file.read_text(encoding="utf-8"))
+
+            # Changing font_size or full=True signals bar_backend.py with SIGUSR1 (zero systemd restart)
+            # AND full=True uses wallpaper_remote IPC reload instead of restarting wallpaper.service.
+            self.calls.clear()
+            sent_signals = []
+            def fake_kill(pid, sig):
+                sent_signals.append((pid, sig))
+                if sig == signal.SIGUSR1:
+                    data = json.loads(rt_file.read_text(encoding="utf-8"))
+                    data["reload_seq"] = 4
+                    data["font_size"] = 16.0
+                    rt_file.write_text(json.dumps(data), encoding="utf-8")
+
+            import wallpaper_remote
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}), \
+                 patch.object(reload, "load_settings", return_value={"font_size": 16.0}), \
+                 patch.object(reload.i18n, "get_language", return_value="zh_CN"), \
+                 patch.object(reload.os, "kill", side_effect=fake_kill), \
+                 patch.object(wallpaper_remote, "request", return_value=True) as wp_req:
+                reload.reload_components(full=True, base=base)
+                self.assertFalse(any("restart" in call for call in self.calls))
+                self.assertIn((os.getpid() + 100000, signal.SIGUSR1), sent_signals)
+                wp_req.assert_called_once_with("reload")
+
+            # If supervisor is absent / legacy (no reload_seq), font_size change still safely falls back to restart.
+            self.calls.clear()
+            rt_file.write_text(
+                json.dumps({"base": str(base.resolve()), "config": str(cfg), "ready": True,
+                            "daemon_pid": os.getpid(), "font_size": 14.0}),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}), \
+                 patch.object(reload, "load_settings", return_value={"font_size": 18.0}):
+                reload.reload_components(full=False, base=base)
+                self.assertIn(["systemctl", "--user", "restart", "selandia-niri@waybar.service"], self.calls)
 
 
 class ComponentStartupTests(unittest.TestCase):

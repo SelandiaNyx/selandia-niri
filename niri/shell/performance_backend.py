@@ -85,6 +85,7 @@ DEFAULT_POLICY = {
     "gaming_vrr": True,
     "gaming_low_latency_audio": True,
     "gaming_auto_dnd": True,
+    "gaming_mute_wallpaper": True,
     "gaming_pause_wallpaper": False,
     "source": "manual",
     "reason": "",
@@ -523,7 +524,17 @@ def _apply_gaming_dnd(enter_gaming: bool, saved: dict) -> tuple[bool, bool]:
 def _apply_wallpaper_pause(pause: bool) -> bool:
     try:
         import wallpaper_remote
-        return bool(wallpaper_remote.send("pause" if pause else "resume"))
+        res = wallpaper_remote.request("set_paused", paused=bool(pause))
+        return res is not wallpaper_remote.NO_SERVICE
+    except Exception:
+        return False
+
+
+def _apply_wallpaper_game_mute(muted: bool) -> bool:
+    try:
+        import wallpaper_remote
+        res = wallpaper_remote.request("set_game_mute", muted=bool(muted))
+        return res is not wallpaper_remote.NO_SERVICE
     except Exception:
         return False
 
@@ -581,6 +592,7 @@ def read_state(*, detailed: bool = False) -> dict:
         "gaming_vrr": bool(saved.get("gaming_vrr", True)),
         "gaming_low_latency_audio": bool(saved.get("gaming_low_latency_audio", True)),
         "gaming_auto_dnd": bool(saved.get("gaming_auto_dnd", True)),
+        "gaming_mute_wallpaper": bool(saved.get("gaming_mute_wallpaper", True)),
         "gaming_pause_wallpaper": bool(saved.get("gaming_pause_wallpaper", False)),
         "subsystems_applied": list(saved.get("subsystems_applied") or []),
     }
@@ -599,6 +611,7 @@ def set_auto_policy(**kwargs) -> dict:
         "gaming_vrr": bool,
         "gaming_low_latency_audio": bool,
         "gaming_auto_dnd": bool,
+        "gaming_mute_wallpaper": bool,
         "gaming_pause_wallpaper": bool,
     }
     for key, conv in allowed.items():
@@ -798,6 +811,64 @@ class DynamicModeController:
                 target = "balanced"
             return set_mode(target, source="auto", reason=tr("Returned to work mode", "退出游戏后自动恢复常规档位"),
                             apply_subsystems=apply_subsystems)
+        return None
+
+
+def is_foreground_game(window: dict | None) -> bool:
+    """Return True strictly when the currently focused foreground window is a game."""
+    return detect_workload(window, gamemode_active=False)[0] == "gaming"
+
+
+class ForegroundGameMuteController:
+    """Mute live wallpaper audio strictly while a game window is focused in the foreground.
+
+    Mutes immediately (0s delay) upon focusing a foreground game and unmutes after a brief
+    debounce (default 0.5s) upon focusing a non-game window, never pausing wallpaper playback.
+    """
+
+    def __init__(self, *, unmute_delay: float = 0.5):
+        self.unmute_delay = float(unmute_delay)
+        self._muted: bool | None = None
+        self._unmute_since: float | None = None
+
+    def observe(self, window: dict | None, *, now: float | None = None) -> bool | None:
+        ts = time.monotonic() if now is None else float(now)
+        saved = _load_saved()
+        want_mute = bool(saved.get("gaming_mute_wallpaper", True)) and is_foreground_game(window)
+
+        # First observation reconciles runtime state once (ensures clean unmute after restart).
+        if self._muted is None:
+            self._muted = want_mute
+            self._unmute_since = None
+            return want_mute
+
+        if want_mute:
+            self._unmute_since = None
+            if not self._muted:
+                self._muted = True
+                return True
+            return None
+
+        if not self._muted:
+            self._unmute_since = None
+            return None
+
+        if not saved.get("gaming_mute_wallpaper", True):
+            self._muted = False
+            self._unmute_since = None
+            return False
+
+        if self._unmute_since is None:
+            self._unmute_since = ts
+            if self.unmute_delay <= 0:
+                self._muted = False
+                self._unmute_since = None
+                return False
+            return None
+        if ts - self._unmute_since >= self.unmute_delay:
+            self._muted = False
+            self._unmute_since = None
+            return False
         return None
 
 

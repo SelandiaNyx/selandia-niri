@@ -18,7 +18,11 @@ _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
 _PORT_RE = re.compile(r"^(?:[1-9][0-9]{0,4}(?::[1-9][0-9]{0,4})?)$")
 _ALLOWED_BINARIES = frozenset({
     "systemctl", "hostnamectl", "ufw", "paccache", "pacman", "sysctl", "tailscale",
-    "install", "cp",
+    "install", "cp", "udevadm",
+})
+_ALLOWED_SYSCTL_FILES = frozenset({
+    "/etc/sysctl.d/99-selandia-tuning.conf",
+    "/etc/sysctl.d/99-selandia-zram.conf",
 })
 _ALLOWED_SYSCTL_INT: dict[str, tuple[int, int]] = {
     "vm.swappiness": (1, 200),
@@ -79,6 +83,20 @@ def set_sysctl(key: str, value: int) -> str:
     if not (low <= val <= high):
         raise ValueError(tr(f"Value out of safe range ({low}..{high})", f"参数超出安全范围（{low}..{high}）"))
     return run_privileged(["sysctl", "-w", f"{key}={val}"])
+
+
+def apply_sysctl_file(path: str) -> str:
+    """Apply an allow-listed /etc/sysctl.d/*.conf file live to the running kernel."""
+    resolved = os.path.normpath(str(path))
+    if resolved not in _ALLOWED_SYSCTL_FILES:
+        raise ValueError(tr("Disallowed sysctl configuration file", "不允许直接应用该 sysctl 配置文件"))
+    return run_privileged(["sysctl", "-p", resolved])
+
+
+def reload_udev_pci() -> str:
+    """Reload udev rules and re-trigger PCI subsystem devices live without rebooting."""
+    run_privileged(["udevadm", "control", "--reload-rules"])
+    return run_privileged(["udevadm", "trigger", "--subsystem-match=pci"])
 
 
 def tailscale_toggle(enable: bool) -> str:

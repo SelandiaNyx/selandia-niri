@@ -127,7 +127,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
     ConfigSpec("desk.swayidle", "desktop", "SwayIdle Policy (swayidle/config)", "SwayIdle 空闲策略（swayidle/config）",
                "Idle lock, monitor sleep & suspend automation script",
                "空闲自动锁屏、息屏与休眠联动策略",
-               "niri:swayidle/config", "conf", "user", ""),
+               "niri:swayidle/config", "conf", "user", "swayidle"),
     ConfigSpec("desk.gamemode", "desktop", "GameMode Dynamic Hooks (gamemode.ini)", "GameMode 动态性能联动（gamemode.ini）",
                "GameMode hooks that switch to performance mode on game launch and restore the baseline on exit",
                "游戏启动时切换高性能档位，退出后恢复原档位的 GameMode 钩子",
@@ -135,11 +135,11 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
     ConfigSpec("desk.pipewire", "desktop", "PipeWire Audio Tuning (90-selandia-audio.conf)", "PipeWire 音频采样配置（90-selandia-audio.conf）",
                "User clock rate & low-latency quantum overrides",
                "用户态音频采样率与低延迟量子缓冲覆盖",
-               "xdg:pipewire/pipewire.conf.d/90-selandia-audio.conf", "conf", "user", ""),
+               "xdg:pipewire/pipewire.conf.d/90-selandia-audio.conf", "conf", "user", "pipewire"),
     ConfigSpec("desk.proxy", "desktop", "Session Proxy Env (95-selandia-proxy.conf)", "会话代理环境变量（95-selandia-proxy.conf）",
                "HTTP/HTTPS/ALL_PROXY variables inherited by desktop apps",
                "桌面应用继承的代理环境变量配置",
-               "xdg:environment.d/95-selandia-proxy.conf", "conf", "user", ""),
+               "xdg:environment.d/95-selandia-proxy.conf", "conf", "user", "proxy"),
 
     # --- 3. Underlying Arch Linux System Configs (/etc) ---
     ConfigSpec("sys.xe", "system", "Arc GPU PSR Guard (/etc/modprobe.d/xe-display-stability.conf)",
@@ -151,7 +151,7 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
                "Arc 显卡防休眠规则（99-intel-arc-no-runtime-pm.rules）",
                "Keeps discrete Intel Arc GPU out of aggressive PCIe D3 runtime suspend",
                "禁止独立显卡误入激进省电挂起状态",
-               "/etc/udev/rules.d/99-intel-arc-no-runtime-pm.rules", "conf", "polkit", ""),
+               "/etc/udev/rules.d/99-intel-arc-no-runtime-pm.rules", "conf", "polkit", "udev"),
     ConfigSpec("sys.zram", "system", "ZRAM Generator (/etc/systemd/zram-generator.conf)",
                "ZRAM 压缩交换配置（zram-generator.conf）",
                "Compressed in-RAM swap device size & zstd algorithm",
@@ -166,17 +166,17 @@ CONFIG_SPECS: tuple[ConfigSpec, ...] = (
                "sched_ext 调度器配置（/etc/default/scx）",
                "Active BPF scheduler selection (SCX_SCHEDULER) and flags for scx.service",
                "控制 scx.service 启动的 BPF 调度器与附加参数",
-               "/etc/default/scx", "conf", "polkit", ""),
+               "/etc/default/scx", "conf", "polkit", "scx"),
     ConfigSpec("sys.sysctl_zram", "system", "ZRAM Sysctl Tuning (/etc/sysctl.d/99-selandia-zram.conf)",
                "ZRAM 内核 Sysctl 调优（99-selandia-zram.conf）",
                "Authoritative vm.swappiness and ZRAM paging parameters (wins lexical precedence)",
                "ZRAM 权威 vm.swappiness 与内存换页参数（词法优先级最高）",
-               "/etc/sysctl.d/99-selandia-zram.conf", "conf", "polkit", ""),
+               "/etc/sysctl.d/99-selandia-zram.conf", "conf", "polkit", "sysctl"),
     ConfigSpec("sys.sysctl", "system", "Kernel Sysctl Tuning (/etc/sysctl.d/99-selandia-tuning.conf)",
                "内核 Sysctl 性能调优（99-selandia-tuning.conf）",
                "General kernel responsiveness sysctl parameters",
                "通用内核响应与网络调优参数",
-               "/etc/sysctl.d/99-selandia-tuning.conf", "conf", "polkit", ""),
+               "/etc/sysctl.d/99-selandia-tuning.conf", "conf", "polkit", "sysctl"),
     ConfigSpec("sys.bluetooth", "system", "BlueZ Policy (/etc/bluetooth/main.conf)",
                "BlueZ 蓝牙系统策略（/etc/bluetooth/main.conf）",
                "System adapter AutoEnable & controller capabilities",
@@ -401,6 +401,57 @@ def _atomic_write_text(path: Path, text: str):
         raise
 
 
+def _hot_reload_pipewire_conf(path: Path) -> tuple[bool, str]:
+    if not shutil.which("pw-metadata"):
+        return True, tr("Saved on disk (pw-metadata unavailable)", "已保存到磁盘（未安装 pw-metadata）")
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    rate_m = re.search(r"default\.clock\.rate\s*=\s*(\d+)", text)
+    quant_m = re.search(r"default\.clock\.quantum\s*=\s*(\d+)", text)
+    applied: list[str] = []
+    if rate_m:
+        rate = rate_m.group(1)
+        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", rate],
+                       capture_output=True, text=True, timeout=3, check=False)
+        applied.append(f"{int(rate) / 1000:g} kHz")
+    if quant_m:
+        quant = quant_m.group(1)
+        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", quant],
+                       capture_output=True, text=True, timeout=3, check=False)
+        applied.append(f"{quant} samples")
+    if applied:
+        return True, tr("PipeWire applied live: ", "PipeWire 已实时热重载：") + " · ".join(applied)
+    return True, tr("PipeWire configuration saved", "PipeWire 配置已保存")
+
+
+def _hot_reload_proxy_conf(path: Path) -> tuple[bool, str]:
+    proxy_keys = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY")
+    pairs: dict[str, str] = {}
+    if path.is_file():
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if k in proxy_keys:
+                pairs[k] = v.strip()
+    unset_keys = [k for k in proxy_keys if k not in pairs]
+    if shutil.which("systemctl"):
+        if unset_keys:
+            subprocess.run(["systemctl", "--user", "unset-environment", *unset_keys],
+                           capture_output=True, text=True, timeout=4, check=False)
+        if pairs:
+            subprocess.run(["systemctl", "--user", "set-environment", *[f"{k}={v}" for k, v in pairs.items()]],
+                           capture_output=True, text=True, timeout=4, check=False)
+    if shutil.which("dbus-update-activation-environment"):
+        dbus_args = [f"{k}={pairs.get(k, '')}" for k in proxy_keys]
+        subprocess.run(["dbus-update-activation-environment", *dbus_args],
+                       capture_output=True, text=True, timeout=4, check=False)
+    if pairs:
+        return True, tr("Session proxy environment synced live", "会话代理环境变量已实时热同步")
+    return True, tr("Session proxy environment cleared live", "会话代理环境变量已实时清空")
+
+
 def reload_config(spec_id: str, *, base: Path | None = None) -> tuple[bool, str]:
     spec = SPEC_MAP[spec_id]
     hint = spec.reload_hint
@@ -416,7 +467,7 @@ def reload_config(spec_id: str, *, base: Path | None = None) -> tuple[bool, str]
         except Exception:
             pass
         if shutil.which("swaync-client"):
-            res = subprocess.run(["swaync-client", "-R"], capture_output=True, text=True, timeout=4)
+            res = subprocess.run(["swaync-client", "--skip-wait", "-R"], capture_output=True, text=True, timeout=4)
             if res.returncode == 0:
                 return True, tr("SwayNC reloaded configuration", "SwayNC 通知中心已热重载")
     if hint == "theme":
@@ -424,6 +475,41 @@ def reload_config(spec_id: str, *, base: Path | None = None) -> tuple[bool, str]
             import appearance
             appearance.apply_settings(appearance.load_settings(), base=base)
             return True, tr("Theme assets regenerated", "主题资源已重新生成")
+        except Exception as err:
+            return False, str(err)
+    if hint == "pipewire":
+        return _hot_reload_pipewire_conf(resolve_path(spec_id, base=base))
+    if hint == "proxy":
+        return _hot_reload_proxy_conf(resolve_path(spec_id, base=base))
+    if hint == "swayidle":
+        try:
+            import sleep_guard
+            sleep_guard.apply_timers(sleep_guard.timers_enabled(base=base or BASE))
+            return True, tr("Idle timers reloaded live", "空闲计时策略已立即生效")
+        except Exception as err:
+            return False, str(err)
+    if hint == "sysctl":
+        try:
+            import polkit_helper
+            polkit_helper.apply_sysctl_file(str(resolve_path(spec_id, base=base)))
+            return True, tr("Kernel sysctl parameters applied live (no reboot)", "内核 sysctl 参数已即时热加载生效（无需重启）")
+        except Exception as err:
+            return False, str(err)
+    if hint == "udev":
+        try:
+            import polkit_helper
+            polkit_helper.reload_udev_pci()
+            return True, tr("udev rules reloaded and PCI devices triggered live", "udev 规则已热重载并即时触发 PCI 设备生效")
+        except Exception as err:
+            return False, str(err)
+    if hint == "scx":
+        try:
+            import config_structured
+            import system_tweaks_backend as tweaks
+            path = resolve_path(spec_id, base=base)
+            parsed = config_structured.scx_parse(path.read_text(encoding="utf-8", errors="replace") if path.is_file() else "")
+            sched = parsed.get("scheduler") or "disabled"
+            return tweaks.set_scx_scheduler(sched)
         except Exception as err:
             return False, str(err)
     return True, tr("Saved on disk", "已保存到磁盘")
@@ -453,7 +539,11 @@ def save_config(spec_id: str, content: str, *, base: Path | None = None, auto_re
     reload_ok = True
     reload_msg = ""
     if auto_reload:
-        reload_ok, reload_msg = reload_config(spec_id, base=base)
+        if spec.access == "polkit" and spec.reload_hint:
+            # Avoid chaining a second Polkit dialog during Save; let the enabled Reload button apply live.
+            reload_msg = tr("Click Reload to apply live without rebooting", "点击「热重载」即可免重启即时生效")
+        else:
+            reload_ok, reload_msg = reload_config(spec_id, base=base)
 
     status_head = tr("Saved & verified", "已校验保存") if reload_ok else tr("Saved (reload warning)", "已保存（重载告警）")
     return {
@@ -490,7 +580,10 @@ def restore_latest_backup(spec_id: str, *, base: Path | None = None, auto_reload
     reload_ok = True
     reload_msg = ""
     if auto_reload:
-        reload_ok, reload_msg = reload_config(spec_id, base=base)
+        if spec.access == "polkit" and spec.reload_hint:
+            reload_msg = tr("Click Reload to apply live without rebooting", "点击「热重载」即可免重启即时生效")
+        else:
+            reload_ok, reload_msg = reload_config(spec_id, base=base)
     head = tr("Restored previous backup cleanly", "已撤销并恢复至上一次保存前的备份") if reload_ok else tr("Restored backup (reload warning)", "已恢复备份（重载告警）")
     return {
         "ok": True,

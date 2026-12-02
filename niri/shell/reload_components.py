@@ -2,11 +2,17 @@
 """Reload styling and let systemd own the bar's complete process lifecycle."""
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
+import signal
+import stat
 import subprocess
 import sys
+import time
 
-from appearance import BASE, _lock, preferences_path
+from appearance import BASE, _lock, load_settings, preferences_path
+import i18n
 from i18n import tr
 
 
@@ -67,6 +73,85 @@ def validate_css(base: Path):
                            or tr("Invalid notification stylesheet", "通知样式校验失败"))
 
 
+def _read_eww_runtime(runtime_info: Path) -> dict | None:
+    try:
+        info = runtime_info.lstat()
+        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode):
+            return None
+        data = json.loads(runtime_info.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _hot_reload_eww(base: Path, *, full: bool = False) -> bool:
+    """Hot-reload Eww in-place without restarting selandia-niri@waybar.service.
+
+    - Fast path (CSS-only): when font_size, language, and full=False are unchanged,
+      rewrites eww.css so Eww's file watcher reloads styles with zero flicker.
+    - Full yuck/font/language path: signals bar_backend.py with SIGUSR1 to update
+      exclusive_zone, re-render eww.yuck + eww.css, and run ``eww reload`` live.
+    - Falls back to a systemd service restart only if runtime metadata is missing,
+      untrusted, stale, or the supervisor does not confirm the reload in time.
+    """
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    runtime_info = runtime_dir / "selandia-eww-runtime.json"
+    try:
+        data = _read_eww_runtime(runtime_info)
+        if not data or data.get("ready") is not True:
+            return False
+        recorded_base = data.get("base")
+        if isinstance(recorded_base, str) and recorded_base:
+            if Path(recorded_base).resolve() != Path(base).resolve():
+                return False
+        daemon_pid = data.get("daemon_pid")
+        if type(daemon_pid) is not int or daemon_pid <= 0:
+            return False
+        os.kill(daemon_pid, 0)
+        config_dir = Path(str(data.get("config") or ""))
+        cfg_stat = config_dir.lstat()
+        if cfg_stat.st_uid != os.getuid() or not stat.S_ISDIR(cfg_stat.st_mode):
+            return False
+        eww_css = config_dir / "eww.css"
+        css_stat = eww_css.lstat()
+        if css_stat.st_uid != os.getuid() or not stat.S_ISREG(css_stat.st_mode):
+            return False
+
+        cur_size = float(load_settings()["font_size"])
+        cur_lang = i18n.get_language()
+        recorded_size = data.get("font_size")
+        recorded_lang = data.get("language")
+        same_size = recorded_size is not None and float(recorded_size) == cur_size
+        same_lang = recorded_lang is None or recorded_lang == cur_lang
+
+        if not full and same_size and same_lang:
+            eww_css.write_text("@import " + json.dumps(str(base / "theme/eww.css")) + ";\n", encoding="utf-8")
+            return True
+
+        supervisor_pid = data.get("supervisor_pid")
+        prev_seq = data.get("reload_seq")
+        if (type(supervisor_pid) is not int or supervisor_pid <= 0
+                or supervisor_pid == os.getpid() or type(prev_seq) is not int):
+            return False
+        os.kill(supervisor_pid, signal.SIGUSR1)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            updated = _read_eww_runtime(runtime_info)
+            if (updated and updated.get("ready") is True
+                    and type(updated.get("reload_seq")) is int
+                    and updated["reload_seq"] > prev_seq):
+                return True
+            time.sleep(0.05)
+        return False
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _hot_reload_eww_css(base: Path) -> bool:
+    """Backward-compatible alias for CSS-only hot reload."""
+    return _hot_reload_eww(base, full=False)
+
+
 def reload_components(*, full: bool = False, base: Path = BASE):
     # Use the writer's stable lock: a second Apply cannot replace half a theme
     # while CSS is checked or while a previous reload is still in progress.
@@ -88,20 +173,28 @@ def reload_components(*, full: bool = False, base: Path = BASE):
         try:
             if not masked("waybar"):
                 if active("waybar"):
-                    # Compatibility unit name: this service now runs only Eww.
-                    # systemd owns and reaps its complete process group.
-                    service("waybar", "reset-failed")
-                    service("waybar", "restart")
-                    if not active("waybar"):
-                        raise RuntimeError("waybar: " + tr("Service did not start", "服务未能启动"))
+                    if not _hot_reload_eww(base, full=full):
+                        # Compatibility unit name: this service now runs only Eww.
+                        # systemd owns and reaps its complete process group.
+                        service("waybar", "reset-failed")
+                        service("waybar", "restart")
+                        if not active("waybar"):
+                            raise RuntimeError("waybar: " + tr("Service did not start", "服务未能启动"))
                 else:
                     recover("waybar")
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             failures.append(tr("Status bar: ", "状态栏：") + str(error))
         if full:
             try:
-                service("wallpaper", "reset-failed")
-                service("wallpaper", "restart")
+                if not masked("wallpaper"):
+                    if active("wallpaper"):
+                        import wallpaper_remote
+                        remote = wallpaper_remote.request("reload")
+                        if remote is wallpaper_remote.NO_SERVICE:
+                            service("wallpaper", "reset-failed")
+                            service("wallpaper", "restart")
+                    else:
+                        recover("wallpaper")
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 failures.append(tr("Wallpaper: ", "壁纸：") + str(error))
         if failures:
