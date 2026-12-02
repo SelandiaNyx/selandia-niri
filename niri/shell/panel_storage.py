@@ -31,6 +31,53 @@ from omni_ui import (
 )
 import storage_backend as backend
 
+PROTECTED_MOUNTPOINTS: frozenset[str] = frozenset({
+    "/",
+    "/boot",
+    "/boot/efi",
+    "/efi",
+    "/home",
+    "/var",
+    "/usr",
+    "/.snapshots",
+    "/var/log",
+    "/var/cache",
+    "/var/cache/pacman/pkg",
+})
+
+_NON_MOUNTABLE_FSTYPES: frozenset[str] = frozenset({
+    "swap",
+    "crypto_LUKS",
+    "LVM2_member",
+    "linux_raid_member",
+})
+
+FWUPD_CHECK_CMD: tuple[str, ...] = (
+    "bash",
+    "-c",
+    (
+        "fwupdmgr refresh; rc=$?; "
+        "if [ $rc -ne 0 ] && [ $rc -ne 2 ]; then exit $rc; fi; "
+        "fwupdmgr get-updates; rc=$?; "
+        "if [ $rc -eq 2 ]; then echo 'Firmware is up to date (no updates available).'; exit 0; fi; "
+        "exit $rc"
+    ),
+)
+
+
+def is_protected_mountpoint(mountpoints: str | list[str] | tuple[str, ...] | None) -> bool:
+    """Return True if any mountpoint in ``mountpoints`` is a protected system path."""
+    if not mountpoints:
+        return False
+    items = [mountpoints] if isinstance(mountpoints, str) else list(mountpoints)
+    for mp in items:
+        if not mp or not str(mp).startswith("/"):
+            continue
+        norm = str(mp).rstrip("/") or "/"
+        if norm in PROTECTED_MOUNTPOINTS:
+            return True
+    return False
+
 
 class StoragePage(Gtk.Box):
     SUBTABS = (
@@ -84,24 +131,25 @@ class StoragePage(Gtk.Box):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         grid = pack(page, card_grid(wide, 12))
 
-        opt = bento_card(tr("SSD TRIM TIMER", "固态硬盘定时 TRIM"),
-                         tr("Controls systemd fstrim.timer via Polkit for weekly discard on SSD/NVMe filesystems",
-                            "通过 Polkit 控制 systemd 的 fstrim.timer，每周自动对 SSD 与 NVMe 执行 TRIM"),
+        opt = bento_card(tr("SSD TRIM & BTRFS ASYNC DISCARD", "固态硬盘 TRIM 与 Btrfs 异步回收"),
+                         tr("Controls systemd fstrim.timer via Polkit and inspects /proc/mounts for Btrfs discard=async",
+                            "通过 Polkit 控制 fstrim.timer，并检查 /proc/mounts 中的 Btrfs 异步 discard=async 状态"),
                          icon_name="drive-harddisk-symbolic", live=True)
+        self.trim_status_box = pack(opt, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4))
         pack(opt, omni_switch(self.panel, "storage.fstrim_timer", tr("Weekly SSD TRIM (fstrim.timer)", "启用每周自动 TRIM（fstrim.timer）"))[0])
         grid_add(grid, opt)
 
         smart = bento_card(tr("S.M.A.R.T. & LVFS FIRMWARE", "硬盘 S.M.A.R.T. 与固件更新"),
-                           tr("Open GNOME Disks for SMART diagnostics/benchmarks or check firmware updates with fwupdmgr",
-                              "使用磁盘工具查看 S.M.A.R.T. 状态与测速，或通过 fwupdmgr 检查固件更新"),
+                           tr("Open GNOME Disks for SMART diagnostics/benchmarks or refresh and check firmware updates with fwupdmgr",
+                              "使用磁盘工具查看 S.M.A.R.T. 状态与测速，或通过 fwupdmgr 刷新并检查固件更新"),
                            icon_name="emblem-system-symbolic", live=True, requires=("gnome-disk-utility", "fwupd"), any_of=True)
-        pack(smart, wrap_label(tr("Inspect NVMe/SATA health in GNOME Disks or run fwupdmgr get-updates in a terminal.",
-                                  "可通过磁盘工具检查硬盘健康状态，或在终端运行 fwupdmgr 检查硬件固件更新。"), "hint"))
+        pack(smart, wrap_label(tr("Inspect NVMe/SATA health in GNOME Disks or refresh LVFS metadata and check updates with fwupdmgr.",
+                                  "可通过磁盘工具检查硬盘健康状态，或在终端通过 fwupdmgr 刷新元数据并检查固件更新。"), "hint"))
         pack(smart, omni_action_grid([
             (tr("Open GNOME Disks", "打开磁盘工具（SMART）"), "drive-harddisk-symbolic",
              lambda: self.panel.launch_external(["gnome-disks"]), ("gnome-disk-utility",)),
             (tr("Check LVFS Firmware", "检查固件更新"), "software-update-available-symbolic",
-             lambda: self.panel.launch_external(run_terminal_command(["fwupdmgr", "get-updates"],
+             lambda: self.panel.launch_external(run_terminal_command(list(FWUPD_CHECK_CMD),
                                                                      title=tr("LVFS Firmware Check", "LVFS 固件检查"))),
              ("fwupd",)),
         ]))
@@ -150,9 +198,38 @@ class StoragePage(Gtk.Box):
         self.notice.set_text("")
         udisks_ok = state.get("udisks_available", False)
 
-        for box in (self.disks_box, self.usb_box, self.pci_box, self.printer_box):
+        for box in (self.disks_box, self.trim_status_box, self.usb_box, self.pci_box, self.printer_box):
             for child in box.get_children():
                 child.destroy()
+
+        trim = state.get("trim") or {}
+        if trim.get("btrfs_discard_async"):
+            n_devs = len(trim.get("btrfs_async_devices") or [])
+            n_mps = len(trim.get("btrfs_async_mounts") or [])
+            pack(self.trim_status_box, data_row(
+                wrap_label(tr("Btrfs async TRIM (discard=async)", "Btrfs 异步回收（discard=async）"), "control-label"),
+                status_badge(
+                    tr("Active ({n} mounts)", "已启用（{n} 个挂载点）").format(n=n_mps or n_devs),
+                    "ok",
+                ),
+            ))
+            if trim.get("fstrim_timer_active") or trim.get("fstrim_timer_enabled"):
+                pack(self.trim_status_box, wrap_label(
+                    tr("Both Btrfs discard=async and fstrim.timer are enabled. Arch Wiki recommends using one method to avoid duplicate SSD TRIM.",
+                       "检测到 Btrfs 异步 discard=async 与 fstrim.timer 同时启用；按 Arch 建议二者选其一即可，避免重复执行 TRIM。"),
+                    "hint",
+                ))
+            else:
+                pack(self.trim_status_box, wrap_label(
+                    tr("Btrfs discard=async trims freed extents continuously; weekly fstrim.timer is optional unless you have non-Btrfs SSD partitions.",
+                       "Btrfs 已持续异步回收空闲块；如无其他非 Btrfs 固态分区，无需额外开启每周 fstrim.timer。"),
+                    "hint",
+                ))
+        else:
+            pack(self.trim_status_box, data_row(
+                wrap_label(tr("Btrfs async TRIM (discard=async)", "Btrfs 异步回收（discard=async）"), "control-label"),
+                status_badge(tr("Not detected", "未检测到"), "info"),
+            ))
 
         disks = state.get("disks") or []
         if not disks:
@@ -168,27 +245,34 @@ class StoragePage(Gtk.Box):
             for part in disk["partitions"]:
                 col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 col._row_expand = True
+                mps = list(part.get("mountpoints") or ([part["mountpoint"]] if part.get("mountpoint") else []))
+                real_mps = [m for m in mps if m.startswith("/")]
                 title = f"{part['path']}" + (f" · {part['label']}" if part["label"] else "")
                 subtitle = f"{part['fstype'] or 'raw'} · {format_bytes(part['size'])}"
-                if part["mountpoint"]:
-                    subtitle += f" · {part['mountpoint']}"
+                if real_mps:
+                    shown_mps = ", ".join(real_mps[:3]) + (f" (+{len(real_mps) - 3})" if len(real_mps) > 3 else "")
+                    subtitle += f" · {shown_mps}"
+                elif mps:
+                    subtitle += f" · {', '.join(mps)}"
                 pack(col, wrap_label(title, "control-label"))
-                pack(col, wrap_label(subtitle, "hint"))
+                sub_lbl = pack(col, wrap_label(subtitle, "hint"))
+                if len(real_mps) > 3:
+                    sub_lbl.set_tooltip_text("\n".join(real_mps))
                 if part["percent"] is not None:
                     bar = style(Gtk.ProgressBar(), "metric-progress")
                     bar.set_fraction(max(0.0, min(1.0, part["percent"] / 100.0)))
                     bar.set_tooltip_text(f"{format_bytes(part['used'])} / {format_bytes(part['total'])} ({part['percent']}%)")
                     pack(col, bar)
                 actions = Gtk.Box(spacing=6)
-                if part["mountpoint"]:
-                    if part["mountpoint"] not in ("/", "/boot", "/boot/efi", "/home"):
+                if real_mps:
+                    if not is_protected_mountpoint(real_mps):
                         um = style(Gtk.Button(label=tr("Eject", "安全弹出") if part["removable"] else tr("Unmount", "卸载")), "small-button")
                         um.set_sensitive(udisks_ok)
                         um.connect("clicked", lambda _b, p=part: self._unmount(p["path"], p["removable"]))
                         pack(actions, um)
                     else:
                         pack(actions, status_badge(tr("System", "系统卷"), "ok"))
-                elif part["fstype"] and part["fstype"] != "swap":
+                elif part["fstype"] and part["fstype"] not in _NON_MOUNTABLE_FSTYPES and not mps:
                     mt = style(Gtk.Button(label=tr("Mount", "挂载")), "small-button")
                     mt.set_sensitive(udisks_ok)
                     mt.connect("clicked", lambda _b, p=part: self._mount(p["path"]))
@@ -224,13 +308,23 @@ class StoragePage(Gtk.Box):
                    "未安装 CUPS 打印服务，安装 cups 软件包后可在此查看已配置的打印机。"),
                 "hint",
             ))
+        elif not pr.get("running", True):
+            pack(self.printer_box, data_row(
+                wrap_label(tr("CUPS daemon (cups.socket / cups.service)", "CUPS 打印服务状态（cups.socket）"), "control-label"),
+                status_badge(tr("Stopped", "未启动"), "warn"),
+            ))
+            pack(self.printer_box, wrap_label(
+                tr("CUPS is installed, but cups.socket and cups.service are stopped. Start or enable cups.socket to inspect printers.",
+                   "已安装 CUPS，但 cups.socket 与 cups.service 当前未启动，启用后方可检测与管理打印机。"),
+                "hint",
+            ))
         elif not pr.get("printers"):
-            pack(self.printer_box, wrap_label(tr("CUPS is installed; no printers configured yet.", "CUPS 已就绪，当前尚未配置打印机。"), "hint"))
+            pack(self.printer_box, wrap_label(tr("CUPS is running; no printers configured yet.", "CUPS 运行中，当前尚未配置打印机。"), "hint"))
         else:
             for line in pr["printers"]:
                 pack(self.printer_box, data_row(icon("printer-symbolic", 16), wrap_label(line, "control-label")))
 
-        for box in (self.disks_box, self.usb_box, self.pci_box, self.printer_box):
+        for box in (self.disks_box, self.trim_status_box, self.usb_box, self.pci_box, self.printer_box):
             box.show_all()
 
     def _mount(self, path: str):

@@ -32,7 +32,7 @@ Selandia Niri · 桌面控制脚本
 无参数时，在终端显示交互菜单。
 
 install     安装缺少依赖并部署配置
-update      更新 Arch 软件包并部署本地配置
+update      更新 Arch 官方源及 AUR（已装 paru/yay 时）软件包并部署本地配置
 repair      修复缺失软件、软件包文件及配置链接
 uninstall   恢复原配置、应用主题与会话语言配置，保留软件包
 status      检查软件包、文件和部署状态
@@ -57,7 +57,7 @@ Usage: ./control.sh [install|update|repair|uninstall|status|check|export] [OPTIO
 No arguments: show an interactive menu in a terminal.
 
 install     Install missing dependencies and deploy
-update      Upgrade Arch packages and deploy local configuration
+update      Upgrade Arch official and AUR (when paru/yay is installed) packages and deploy local configuration
 repair      Restore missing packages/files and configuration links
 uninstall   Restore previous configuration, app themes and session language; retain packages
 status      Inspect packages, their files, and deployment
@@ -294,7 +294,20 @@ elif ! "$inventory_ok"; then
 else
     printf '%s\n' "$(tr 'No package transaction needed' '无需执行软件包事务。')"
 fi
+aur_update_helper=
+if ! "$skip_packages" && "$inventory_ok" && [[ "$action" == update ]]; then
+    if command -v paru >/dev/null; then
+        aur_update_helper=paru
+    elif command -v yay >/dev/null; then
+        aur_update_helper=yay
+    fi
+fi
 if "$preview"; then
+    if [[ -n "$aur_update_helper" ]]; then
+        printf '%s' "$(tr 'AUR update transaction: ' 'AUR 更新事务：')"
+        printf '%q ' "$aur_update_helper" -Sua
+        printf '\n'
+    fi
     if ((${#required_aur_missing[@]})); then
         helper=paru
         if ! command -v paru >/dev/null; then
@@ -313,6 +326,17 @@ if "$preview"; then
     exit 0
 fi
 # AUR helpers run as the user. Never pass AUR names to pacman or retry sudo.
+# During full update, run AUR updates after official repo pacman -Syu when interactive.
+if [[ -n "$aur_update_helper" ]]; then
+    printf '%s' "$(tr 'AUR update transaction: ' 'AUR 更新事务：')"
+    printf '%q ' "$aur_update_helper" -Sua
+    printf '\n'
+    if [[ -t 0 && -t 1 ]]; then
+        "$aur_update_helper" -Sua 9>&-
+    else
+        printf '%s\n' "$(tr "Non-interactive terminal; run $aur_update_helper -Sua in a terminal to upgrade AUR packages." "当前为非交互终端，请在终端运行 $aur_update_helper -Sua 以更新 AUR 软件包。")"
+    fi
+fi
 # Missing required AUR packages stop deployment, with an exact password-aware command.
 if ! "$skip_packages" && "$inventory_ok"; then
     if ((${#required_aur_missing[@]})); then

@@ -91,19 +91,30 @@ def apply_gamma(settings: dict) -> tuple[bool, str]:
     if not values["enabled"]:
         return False, tr("Hardware night light off", "硬件色温夜览已关闭")
     if backend is None:
-        cmd = "pacman -S wlsunset"
+        cmd = "sudo pacman -Syu --needed wlsunset"
         return False, tr(
             f"Install wlsunset ({cmd}) for screen-wide hardware Kelvin control; theme eye-care warmth is active.",
             f"安装 wlsunset（{cmd}）即可开启全屏硬件色温调节；主题护眼暖光已生效。",
         )
-    kelvin = str(values["kelvin"])
+    kelvin_int = values["kelvin"]
+    kelvin = str(kelvin_int)
     if backend == "wlsunset":
+        if not values["schedule"] and kelvin_int >= 6500:
+            # 6500K is neutral daylight; wlsunset rejects -T 6500 -t 6500 (high must exceed low).
+            return True, tr(
+                "Neutral daylight active (6500K, gamma override cleared)",
+                "已恢复中性日光色温（6500K，已停止硬件色温偏移）",
+            )
         if values["schedule"]:
             sunrise = f"{values['end_hour']:02d}:00"
             sunset = f"{values['start_hour']:02d}:00"
-            argv = ["wlsunset", "-T", "6500", "-t", kelvin, "-S", sunrise, "-s", sunset]
+            # wlsunset requires high temperature (-T) to be strictly higher than low temperature (-t).
+            low_k = min(kelvin_int, 6499)
+            high_k = 6500
+            argv = ["wlsunset", "-T", str(high_k), "-t", str(low_k), "-S", sunrise, "-s", sunset]
         else:
-            argv = ["wlsunset", "-T", str(min(6500, values["kelvin"] + 1)), "-t", kelvin]
+            high_k = min(6500, kelvin_int + 1)
+            argv = ["wlsunset", "-T", str(high_k), "-t", kelvin]
     elif backend == "gammastep":
         argv = ["gammastep", "-O", kelvin]
     else:

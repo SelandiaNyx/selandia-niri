@@ -26,7 +26,7 @@ rust
 # optional aur bibata-cursor-theme-bin | default Bibata-Modern-Classic pointer theme / 默认鼠标指针主题
 # optional-experimental aur linux-wallpaperengine-git | Wallpaper Engine scene/Web backend; original assets required / 场景与网页后端，需要正版资源
 # hardware-optional repo intel-media-driver | Intel iHD VA-API hardware video acceleration / Intel 核显与锐炫硬件视频编解码
-# hardware-optional repo libva-mesa-driver | AMD/Mesa VA-API hardware video acceleration / AMD 显卡硬件视频编解码
+# hardware-optional repo mesa | AMD/Mesa VA-API hardware video acceleration (replaces libva-mesa-driver) / AMD 显卡硬件视频编解码（已合入 mesa）
 # hardware-optional repo nvidia-utils | nvidia-smi metrics, NVIDIA GPUs only; unnecessary on Intel/AMD / 仅 NVIDIA 显卡指标，Intel/AMD 不需要
 # AI providers are configured separately / AI 服务单独配置，不自动安装模型或 Codex。
 niri
@@ -43,6 +43,7 @@ playerctl
 wireplumber
 pipewire
 pipewire-pulse
+pipewire-alsa
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
 polkit

@@ -554,11 +554,57 @@ def _find_arc_pci_device() -> Path | None:
     return None
 
 
-def intel_arc_guard_state(*, base: Path | None = None) -> dict:
+def _initramfs_uses_kms_modconf(mkinitcpio_path: Path | None = None) -> bool:
+    """Return True when mkinitcpio HOOKS include ``kms`` or ``modconf`` (early KMS embeds modprobe.d)."""
+    paths: list[Path] = []
+    if mkinitcpio_path is not None:
+        if mkinitcpio_path.is_file():
+            paths.append(mkinitcpio_path)
+    else:
+        base_conf = Path("/etc/mkinitcpio.conf")
+        if base_conf.is_file():
+            paths.append(base_conf)
+        conf_d = Path("/etc/mkinitcpio.conf.d")
+        if conf_d.is_dir():
+            paths.extend(sorted(p for p in conf_d.glob("*.conf") if p.is_file()))
+    hooks: list[str] = []
+    for cfg in paths:
+        try:
+            txt = cfg.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for raw_line in txt.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = re.match(r"^HOOKS\s*=\s*(?:\(([^)]*)\)|\"([^\"]*)\"|'([^']*)')", line)
+            if m:
+                body = next((g for g in m.groups() if g is not None), "")
+                hooks = [tok.strip().strip("\"'") for tok in body.split() if tok.strip()]
+    return bool({"kms", "modconf"} & set(hooks))
+
+
+def intel_arc_guard_state(
+    *,
+    base: Path | None = None,
+    modprobe_path: Path | None = None,
+    cmdline_path: Path | None = None,
+    mkinitcpio_path: Path | None = None,
+) -> dict:
     """Read-only visibility snapshot of Intel Arc xe PSR, PCIe D0, cmdline, and Niri render guard."""
-    modprobe_path = Path("/etc/modprobe.d/xe-display-stability.conf")
+    modprobe_path = Path(modprobe_path) if modprobe_path is not None else Path("/etc/modprobe.d/xe-display-stability.conf")
+    cmdline_file = Path(cmdline_path) if cmdline_path is not None else Path("/proc/cmdline")
     udev_path = Path("/etc/udev/rules.d/99-intel-arc-no-runtime-pm.rules")
     btime = _boot_time_epoch()
+    needs_mkinitcpio = _initramfs_uses_kms_modconf(mkinitcpio_path)
+
+    xe_cmdline: list[str] = []
+    try:
+        cmdline = cmdline_file.read_text(encoding="utf-8").split()
+        xe_cmdline = [tok for tok in cmdline if tok.startswith("xe.")]
+    except OSError:
+        pass
+    psr_cmdline = any(tok == "xe.enable_psr=0" for tok in xe_cmdline)
 
     psr_configured = False
     psr_sync = "absent"
@@ -571,16 +617,34 @@ def intel_arc_guard_state(*, base: Path | None = None) -> dict:
             if psr_configured:
                 if btime is not None and mtime < btime:
                     psr_sync = "live"
-                    psr_detail = "applied at module load"
+                    psr_detail = (
+                        "applied at module load (initramfs kms/modconf: run sudo mkinitcpio -P after editing)"
+                        if needs_mkinitcpio
+                        else "applied at module load"
+                    )
                 else:
                     psr_sync = "reboot"
-                    psr_detail = "modified after boot; reboot to reload xe module"
+                    psr_detail = (
+                        "modified after boot; run sudo mkinitcpio -P before rebooting (kms/modconf initramfs)"
+                        if needs_mkinitcpio
+                        else "modified after boot; reboot to reload xe module"
+                    )
+            elif psr_cmdline:
+                psr_sync = "live"
+                psr_detail = "active via /proc/cmdline (xe.enable_psr=0)"
             else:
                 psr_sync = "drift"
-                psr_detail = "enable_psr=0 not set"
+                psr_detail = (
+                    "enable_psr=0 not set (after editing, run sudo mkinitcpio -P before rebooting)"
+                    if needs_mkinitcpio
+                    else "enable_psr=0 not set"
+                )
         except OSError as err:
             psr_sync = "unknown"
             psr_detail = str(err)
+    elif psr_cmdline:
+        psr_sync = "live"
+        psr_detail = "active via /proc/cmdline (xe.enable_psr=0)"
 
     udev_configured = False
     if udev_path.is_file():
@@ -611,13 +675,6 @@ def intel_arc_guard_state(*, base: Path | None = None) -> dict:
     else:
         pcie_sync = "drift"
 
-    xe_cmdline: list[str] = []
-    try:
-        cmdline = Path("/proc/cmdline").read_text(encoding="utf-8").split()
-        xe_cmdline = [tok for tok in cmdline if tok.startswith("xe.")]
-    except OSError:
-        pass
-
     render_res = kdl_resolver.effective(("debug", "render-drm-device"), base=base)
     render_dev = str(render_res.value) if isinstance(render_res.value, str) else ""
     render_exists = bool(render_dev and Path(render_dev).exists())
@@ -630,8 +687,11 @@ def intel_arc_guard_state(*, base: Path | None = None) -> dict:
 
     return {
         "psr_configured": psr_configured,
+        "psr_cmdline": psr_cmdline,
         "psr_sync": psr_sync,
         "psr_detail": psr_detail,
+        "needs_mkinitcpio": needs_mkinitcpio,
+        "mkinitcpio_reminder": "sudo mkinitcpio -P" if needs_mkinitcpio else "",
         "modprobe_path": str(modprobe_path),
         "udev_configured": udev_configured,
         "udev_path": str(udev_path),
@@ -650,6 +710,32 @@ def intel_arc_guard_state(*, base: Path | None = None) -> dict:
 # ---------------------------------------------------------------------------
 # 5. GameMode (~/.config/gamemode.ini)
 # ---------------------------------------------------------------------------
+def available_cpu_governors(*, sysfs_path: Path | None = None) -> list[str]:
+    """Read scaling_available_governors from sysfs, falling back safely without guessing schedutil."""
+    target = Path(sysfs_path) if sysfs_path is not None else Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors")
+    try:
+        tokens = target.read_text(encoding="utf-8").split()
+        seen: list[str] = []
+        for tok in tokens:
+            clean = tok.strip()
+            if clean and clean not in seen:
+                seen.append(clean)
+        if seen:
+            return seen
+    except OSError:
+        pass
+    return ["powersave", "performance"]
+
+
+def _clamp_gamemode_renice(value: int) -> int:
+    """Clamp GameMode ``renice`` to ``0..20`` per ``gamemoded(8)`` (negated to ``nice -N``)."""
+    return max(0, min(20, int(value)))
+
+
+def _clamp_gamemode_ioprio(value: int) -> int:
+    return max(0, min(7, int(value)))
+
+
 def gamemode_parse(text: str) -> dict:
     """Parse ``[general]``, ``[cpu]``, and read-only ``[custom]`` from ``gamemode.ini``."""
     parser = configparser.ConfigParser(interpolation=None, strict=False)
@@ -671,8 +757,8 @@ def gamemode_parse(text: str) -> dict:
     end_hook = cust.get("end", "").strip()
     managed = "perf-set gaming" in start_hook or "perf-restore-auto" in end_hook
     return {
-        "renice": _int(gen, "renice", 10),
-        "ioprio": _int(gen, "ioprio", 0),
+        "renice": _clamp_gamemode_renice(_int(gen, "renice", 10)),
+        "ioprio": _clamp_gamemode_ioprio(_int(gen, "ioprio", 0)),
         "inhibit_screensaver": _int(gen, "inhibit_screensaver", 1) != 0,
         "disable_splitlock": _int(gen, "disable_splitlock", 1) != 0,
         "softrealtime": gen.get("softrealtime", "off").strip() or "off",
@@ -688,8 +774,8 @@ def gamemode_parse(text: str) -> dict:
 def gamemode_render(data: dict, orig_text: str = "") -> str:
     """Update ``[general]`` keys in ``gamemode.ini`` while preserving ``[custom]`` and comments."""
     updates = {
-        "renice": str(int(data.get("renice", 10))),
-        "ioprio": str(int(data.get("ioprio", 0))),
+        "renice": str(_clamp_gamemode_renice(int(data.get("renice", 10)))),
+        "ioprio": str(_clamp_gamemode_ioprio(int(data.get("ioprio", 0)))),
         "softrealtime": str(data.get("softrealtime", "off")).strip() or "off",
         "desiredgov": str(data.get("desiredgov", "powersave")).strip() or "powersave",
         "defaultgov": str(data.get("defaultgov", "powersave")).strip() or "powersave",

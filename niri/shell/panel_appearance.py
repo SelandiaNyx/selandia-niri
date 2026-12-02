@@ -1,6 +1,8 @@
 """Appearance & theme settings page: color presets, eye-care modes, artwork, fonts, icons & corners."""
 from __future__ import annotations
 
+from pathlib import Path
+import re
 import subprocess
 
 import gi
@@ -22,6 +24,83 @@ from omni_ui import DependencyStrip, bento_card, omni_combo, omni_segmented, omn
 from page_host import PageEntry
 from panel_motion import animations_enabled, configure_stack
 from panel_support import DESKTOP, box, capture, label, scroller
+
+
+_DEFAULT_ICON_SEARCH_DIRS = (
+    Path("/usr/share/icons"),
+    Path.home() / ".local/share/icons",
+    Path.home() / ".icons",
+)
+_SKIP_ICON_THEMES = frozenset({"default", "hicolor", "locolor"})
+
+
+def _theme_display_label(theme_id: str) -> str:
+    return theme_id.replace("_", " ").replace("-", " ") if theme_id in ("Bibata-Modern-Classic", "Bibata-Modern-Ice", "Papirus-Dark", "breeze-dark") else theme_id
+
+
+def discover_icon_themes(*, search_dirs: tuple[Path, ...] | list[Path] | None = None) -> list[tuple[str, str]]:
+    """Dynamically discover installed icon themes from system & user icon directories."""
+    roots = list(search_dirs) if search_dirs is not None else list(_DEFAULT_ICON_SEARCH_DIRS)
+    found: list[str] = []
+    seen: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not entry.is_dir() or name.startswith(".") or name in _SKIP_ICON_THEMES or name in seen:
+                continue
+            idx = entry / "index.theme"
+            if not idx.is_file():
+                continue
+            try:
+                txt = idx.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            # Icon themes declare Directories=...; cursor-only packs omit it.
+            if not re.search(r"^\s*Directories\s*=\s*\S", txt, re.MULTILINE):
+                continue
+            seen.add(name)
+            found.append(name)
+    if not found:
+        return [("Adwaita", "Adwaita"), ("Papirus-Dark", "Papirus Dark"), ("breeze-dark", "Breeze Dark")]
+    if "Adwaita" not in seen:
+        found.insert(0, "Adwaita")
+    return [(tid, _theme_display_label(tid)) for tid in found]
+
+
+def discover_cursor_themes(*, search_dirs: tuple[Path, ...] | list[Path] | None = None) -> list[tuple[str, str]]:
+    """Dynamically discover installed cursor themes, always including ``Bibata-Modern-Classic``."""
+    roots = list(search_dirs) if search_dirs is not None else list(_DEFAULT_ICON_SEARCH_DIRS)
+    found: list[str] = []
+    seen: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not entry.is_dir() or name.startswith(".") or name == "default" or name in seen:
+                continue
+            if not (entry / "cursors").is_dir():
+                continue
+            seen.add(name)
+            found.append(name)
+    if "Bibata-Modern-Classic" not in seen:
+        found.insert(0, "Bibata-Modern-Classic")
+    else:
+        found.remove("Bibata-Modern-Classic")
+        found.insert(0, "Bibata-Modern-Classic")
+    if "Adwaita" not in seen:
+        found.append("Adwaita")
+    return [(tid, _theme_display_label(tid)) for tid in found]
 
 
 class AppearancePage:
@@ -170,12 +249,10 @@ class AppearancePage:
                                 icon_name="preferences-desktop-theme-symbolic", live=True)
         extra_grid = pack(extra_card, card_grid(wide, 12))
         col_a = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        pack(col_a, omni_combo(self, "appearance.icon_theme", tr("Icon theme", "系统图标包"), [
-            ("Adwaita", "Adwaita"), ("Papirus-Dark", "Papirus Dark"), ("breeze-dark", "Breeze Dark"), ("Tela", "Tela"),
-        ])[0])
-        pack(col_a, omni_combo(self, "appearance.cursor_theme", tr("Cursor theme", "鼠标指针主题"), [
-            ("Adwaita", "Adwaita"), ("breeze_cursors", "Breeze"), ("Bibata-Modern-Ice", "Bibata Modern Ice"),
-        ])[0])
+        pack(col_a, omni_combo(self, "appearance.icon_theme", tr("Icon theme", "系统图标包"),
+                               discover_icon_themes())[0])
+        pack(col_a, omni_combo(self, "appearance.cursor_theme", tr("Cursor theme", "鼠标指针主题"),
+                               discover_cursor_themes())[0])
         grid_add(extra_grid, col_a)
 
         col_b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)

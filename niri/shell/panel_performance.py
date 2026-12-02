@@ -6,6 +6,8 @@ routing edits through DiffSheet -> config_files_backend.save_config().
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
@@ -30,6 +32,24 @@ import panel_configs
 import performance_backend as perf_backend
 import polkit_helper
 import system_tweaks_backend as tweaks
+
+
+def _read_live_zram_algorithm(st: dict, *, comp_path: Path | None = None) -> str:
+    """Resolve active ZRAM compression algorithm from state dict or sysfs ``comp_algorithm``."""
+    algo = str(st.get("zram_algorithm") or "").strip()
+    if algo:
+        return algo
+    target = Path(comp_path) if comp_path is not None else Path("/sys/block/zram0/comp_algorithm")
+    try:
+        raw = target.read_text(encoding="utf-8").strip()
+        for tok in raw.split():
+            if tok.startswith("[") and tok.endswith("]"):
+                return tok[1:-1]
+        if raw:
+            return raw.split()[0]
+    except OSError:
+        pass
+    return ""
 
 
 class PerformancePage(Gtk.Box):
@@ -109,7 +129,9 @@ class PerformancePage(Gtk.Box):
         )[0])
         pack(auto_card, omni_switch(
             self.panel, "perf.gaming_low_latency_audio",
-            tr("Set PipeWire quantum to 256 samples in Gaming mode", "游戏模式将 PipeWire 缓冲设为 256 帧"),
+            tr("Low-latency PipeWire quantum in Gaming / Performance", "游戏与高性能模式启用低延迟音频缓冲"),
+            tr("Sets PipeWire quantum to 256 (Gaming) or 512 (Performance) and restores your baseline on exit",
+               "游戏模式设为 256 帧、高性能模式设为 512 帧，退出后恢复原基线配置"),
         )[0])
         pack(auto_card, omni_switch(
             self.panel, "perf.gaming_auto_dnd",
@@ -387,7 +409,12 @@ class PerformancePage(Gtk.Box):
 
     def _restart_zram_now(self):
         def op():
-            return polkit_helper.systemctl_system("restart", "systemd-zram-setup@zram0.service")
+            reload_fn = getattr(polkit_helper, "daemon_reload", None)
+            if callable(reload_fn):
+                reload_fn()
+            fs_type = self.zram_fs_combo.get_active_id() or "swap"
+            unit = "dev-zram0.swap" if fs_type == "swap" else "systemd-zram-setup@zram0.service"
+            return polkit_helper.systemctl_system("restart", unit)
 
         self.panel.work(
             op,
@@ -461,14 +488,26 @@ class PerformancePage(Gtk.Box):
         self._render_earlyoom(bundle["eo"], bundle["eo_raw"])
 
     def _render_arc_guard(self, arc: dict):
-        psr_lbl = tr("Active (module load)", "生效（模块加载）") if arc["psr_sync"] == "live" else (
-            tr("Reboot required", "需重启生效") if arc["psr_sync"] == "reboot" else tr("Check config", "请检查配置")
-        )
+        needs_mk = bool(arc.get("needs_mkinitcpio"))
+        if arc["psr_sync"] == "live":
+            psr_lbl = (
+                tr("Active (kernel cmdline)", "生效（内核启动参数）")
+                if arc.get("psr_cmdline") and not arc.get("psr_configured")
+                else tr("Active (module load)", "生效（模块加载）")
+            )
+        elif arc["psr_sync"] == "reboot":
+            psr_lbl = (
+                tr("Run mkinitcpio & reboot", "需先重建 initramfs 再重启")
+                if needs_mk
+                else tr("Reboot required", "需重启生效")
+            )
+        else:
+            psr_lbl = tr("Check config", "请检查配置")
         pcie_lbl = f"power={arc['power_control'] or '?'} · d3cold={arc['d3cold_allowed'] or '?'}"
         render_lbl = (arc["render_drm_device"].rsplit("/", 1)[-1] if arc["render_drm_device"] else "—")
         cmd_lbl = " ".join(arc["xe_cmdline"]) if arc["xe_cmdline"] else tr("None (modprobe)", "无（由 modprobe 管理）")
         slot_suffix = f" ({arc['pci_slot']})" if arc.get("pci_slot") else ""
-        self._fill_rows(self.xe_rows, (
+        rows: list[tuple[str, str, str]] = [
             (tr("Xe PSR disable (enable_psr=0)", "xe/PSR 禁用参数（enable_psr=0）"), psr_lbl,
              "ok" if arc["psr_sync"] == "live" else "warn"),
             (tr(f"PCIe runtime PM{slot_suffix}", f"PCIe 电源管理状态{slot_suffix}"), pcie_lbl,
@@ -476,11 +515,18 @@ class PerformancePage(Gtk.Box):
             (tr("Kernel cmdline xe.*", "内核命令行 xe 参数"), cmd_lbl, "info"),
             (tr("Niri render-drm-device", "Niri 渲染节点配置"), render_lbl,
              "ok" if arc["render_sync"] == "live" else "warn"),
-        ))
+        ]
+        if needs_mk:
+            rows.append((
+                tr("Early KMS initramfs (kms/modconf)", "早期 KMS 镜像（kms/modconf）"),
+                tr("Run {cmd} before reboot", "修改后请先运行 {cmd} 再重启").format(cmd="sudo mkinitcpio -P"),
+                "warn" if arc["psr_sync"] == "reboot" else "info",
+            ))
+        self._fill_rows(self.xe_rows, tuple(rows))
         strips = getattr(self.xe_card, "provenance_strips", ())
         if len(strips) >= 3:
             strips[0].update_manual(arc["psr_sync"], arc["modprobe_path"],
-                                    values_text="enable_psr=0" if arc["psr_configured"] else "—",
+                                    values_text="enable_psr=0" if (arc["psr_configured"] or arc.get("psr_cmdline")) else "—",
                                     detail=arc["psr_detail"])
             strips[1].update_manual(arc["pcie_sync"], arc["udev_path"],
                                     values_text=pcie_lbl)
@@ -599,9 +645,18 @@ class PerformancePage(Gtk.Box):
             (tr("Cooling fans", "显卡风扇转速"), g_fan, "info"),
         ))
 
+        zram_algo = _read_live_zram_algorithm(st)
+        if st.get("zram_active"):
+            zram_lbl = (
+                tr("Active ({algo})", "运行中（{algo}）").format(algo=zram_algo)
+                if zram_algo
+                else tr("Active", "运行中")
+            )
+        else:
+            zram_lbl = tr("Inactive", "未启用")
         self._fill_rows(self.mem_rows, (
             (tr("ZRAM compressed swap", "ZRAM 压缩内存"),
-             tr("Active (zstd)", "运行中（zstd）") if st.get("zram_active") else tr("Inactive", "未启用"),
+             zram_lbl,
              "ok" if st.get("zram_active") else "warn"),
             (tr("Live vm.swappiness", "当前 vm.swappiness"), str(st.get("swappiness") if st.get("swappiness") is not None else "—"), "info"),
             (tr("EarlyOOM service", "EarlyOOM 服务"),

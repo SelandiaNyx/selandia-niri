@@ -22,9 +22,71 @@ def _capture(argv: list[str], *, timeout: int = 8) -> str | None:
         return None
 
 
+def _systemctl_state(action: str, unit: str) -> str:
+    if not shutil.which("systemctl"):
+        return ""
+    try:
+        res = subprocess.run(
+            ["systemctl", action, unit],
+            capture_output=True, text=True, env=ENV, timeout=4,
+        )
+        return (res.stdout or "").strip().lower()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _extract_mountpoints(node: dict) -> list[str]:
+    raw = node.get("mountpoints")
+    if isinstance(raw, list):
+        return [str(m) for m in raw if isinstance(m, str) and m.strip()]
+    single = node.get("mountpoint")
+    if isinstance(single, str) and single.strip():
+        return [single]
+    return []
+
+
+def _collect_partitions(nodes: list[dict], *, removable: bool) -> list[dict]:
+    """Recursively flatten partitions, LUKS ``crypt`` mappers, and LVM logical volumes."""
+    out: list[dict] = []
+    for node in nodes or []:
+        mps = _extract_mountpoints(node)
+        children = node.get("children") or []
+        if children and not mps:
+            out.extend(_collect_partitions(children, removable=removable))
+            continue
+        real_mps = [m for m in mps if m.startswith("/")]
+        mp = "/" if "/" in real_mps else next(
+            (m for m in real_mps if os.path.isdir(m)),
+            real_mps[0] if real_mps else (mps[0] if mps else ""),
+        )
+        used = total = percent = None
+        if mp and mp.startswith("/") and os.path.isdir(mp):
+            try:
+                usage = shutil.disk_usage(mp)
+                used, total = usage.used, usage.total
+                percent = round((used / total) * 100, 1) if total > 0 else 0.0
+            except OSError:
+                pass
+        out.append({
+            "name": node.get("name", ""),
+            "path": node.get("path") or f"/dev/{node.get('name', '')}",
+            "size": int(node.get("size") or 0),
+            "type": node.get("type") or "",
+            "fstype": node.get("fstype") or "",
+            "mountpoint": mp,
+            "mountpoints": mps,
+            "label": node.get("label") or "",
+            "used": used, "total": total, "percent": percent,
+            "removable": removable,
+        })
+        if children:
+            out.extend(_collect_partitions(children, removable=removable))
+    return out
+
+
 def read_disks() -> list[dict]:
-    """List physical disks and their partitions with live capacity and mount state."""
-    raw = _capture(["lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,FSTYPE,MOUNTPOINT,LABEL,MODEL,RM,TRAN,HOTPLUG"])
+    """List physical disks and their nested partitions/crypt/LVM volumes with mountpoints."""
+    raw = _capture(["lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,FSTYPE,MOUNTPOINTS,LABEL,MODEL,RM,TRAN,HOTPLUG"])
     if not raw:
         return []
     try:
@@ -37,34 +99,17 @@ def read_disks() -> list[dict]:
             continue
         if str(dev.get("name", "")).startswith(("loop", "zram", "ram")):
             continue
-        children = []
-        for part in dev.get("children") or []:
-            mp = part.get("mountpoint") or ""
-            used = total = percent = None
-            if mp and os.path.isdir(mp):
-                try:
-                    usage = shutil.disk_usage(mp)
-                    used, total = usage.used, usage.total
-                    percent = round((used / total) * 100, 1) if total > 0 else 0.0
-                except OSError:
-                    pass
-            children.append({
-                "name": part.get("name", ""),
-                "path": part.get("path") or f"/dev/{part.get('name', '')}",
-                "size": int(part.get("size") or 0),
-                "fstype": part.get("fstype") or "",
-                "mountpoint": mp,
-                "label": part.get("label") or "",
-                "used": used, "total": total, "percent": percent,
-                "removable": bool(dev.get("rm") or dev.get("hotplug")),
-            })
+        removable = bool(dev.get("rm") or dev.get("hotplug"))
+        children = _collect_partitions(dev.get("children") or [], removable=removable)
+        if not children and (_extract_mountpoints(dev) or dev.get("fstype")):
+            children = _collect_partitions([dev], removable=removable)
         disks.append({
             "name": dev.get("name", ""),
             "path": dev.get("path") or f"/dev/{dev.get('name', '')}",
             "model": (dev.get("model") or dev.get("name") or "").strip(),
             "size": int(dev.get("size") or 0),
             "tran": (dev.get("tran") or "").upper(),
-            "removable": bool(dev.get("rm") or dev.get("hotplug")),
+            "removable": removable,
             "partitions": children,
         })
     return disks
@@ -138,12 +183,73 @@ def read_pci_summary() -> list[dict]:
     return devices[:16]
 
 
+def read_trim_state(*, mounts_path: Path | None = None) -> dict:
+    """Inspect ``/proc/mounts`` for Btrfs ``discard=async`` alongside ``fstrim.timer`` status."""
+    target = Path(mounts_path) if mounts_path is not None else Path("/proc/mounts")
+    async_mounts: list[str] = []
+    async_devices: set[str] = set()
+    try:
+        for line in target.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            dev, mp, fstype, opts = parts[:4]
+            if fstype == "btrfs" and "discard=async" in opts.split(","):
+                async_mounts.append(mp)
+                async_devices.add(dev)
+    except OSError:
+        pass
+    fstrim_active = _systemctl_state("is-active", "fstrim.timer") == "active"
+    fstrim_enabled = _systemctl_state("is-enabled", "fstrim.timer") == "enabled"
+    return {
+        "btrfs_discard_async": bool(async_mounts),
+        "btrfs_async_mounts": async_mounts,
+        "btrfs_async_devices": sorted(async_devices),
+        "fstrim_timer_active": fstrim_active,
+        "fstrim_timer_enabled": fstrim_enabled,
+    }
+
+
 def read_printers() -> dict:
-    if not shutil.which("lpstat"):
-        return {"available": False, "printers": []}
-    out = _capture(["lpstat", "-p"]) or ""
-    printers = [line.strip() for line in out.splitlines() if line.strip().startswith("printer ")]
-    return {"available": True, "printers": printers}
+    cups_installed = bool(shutil.which("lpstat") or shutil.which("cupsd"))
+    if not cups_installed:
+        return {
+            "available": False,
+            "running": False,
+            "socket_active": False,
+            "service_active": False,
+            "printers": [],
+        }
+    socket_active = False
+    service_active = False
+    if shutil.which("systemctl"):
+        socket_active = _systemctl_state("is-active", "cups.socket") == "active"
+        service_active = _systemctl_state("is-active", "cups.service") == "active"
+        running = socket_active or service_active
+        if not running:
+            return {
+                "available": True,
+                "running": False,
+                "socket_active": False,
+                "service_active": False,
+                "printers": [],
+            }
+    else:
+        running = True
+    printers: list[str] = []
+    if shutil.which("lpstat"):
+        out = _capture(["lpstat", "-p"])
+        if out is not None:
+            printers = [line.strip() for line in out.splitlines() if line.strip().startswith("printer ")]
+        elif not shutil.which("systemctl"):
+            running = False
+    return {
+        "available": True,
+        "running": running,
+        "socket_active": socket_active,
+        "service_active": service_active,
+        "printers": printers,
+    }
 
 
 def read_state() -> dict:
@@ -152,5 +258,6 @@ def read_state() -> dict:
         "usb": read_usb_devices(),
         "pci": read_pci_summary(),
         "printers": read_printers(),
+        "trim": read_trim_state(),
         "udisks_available": bool(shutil.which("udisksctl")),
     }

@@ -23,6 +23,57 @@ from omni_ui import (
 )
 
 
+SUNSHINE_PRIMARY_UNIT = "app-dev.lizardbyte.app.Sunshine.service"
+SUNSHINE_FALLBACK_UNIT = "sunshine.service"
+
+
+def probe_sunshine_service() -> dict:
+    """Inspect real user systemd status for ``app-dev.lizardbyte.app.Sunshine.service``."""
+    installed_bin = bool(shutil.which("sunshine"))
+    if not shutil.which("systemctl"):
+        return {
+            "unit": SUNSHINE_PRIMARY_UNIT,
+            "found": installed_bin,
+            "active": False,
+            "enabled": False,
+            "active_state": "unknown",
+            "enabled_state": "unknown",
+        }
+    for unit in (SUNSHINE_PRIMARY_UNIT, SUNSHINE_FALLBACK_UNIT):
+        try:
+            res = subprocess.run(
+                [
+                    "systemctl", "--user", "show",
+                    "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState",
+                    "--value", unit,
+                ],
+                capture_output=True, text=True, timeout=4,
+            )
+            lines = [ln.strip().lower() for ln in (res.stdout or "").splitlines()]
+            load_state = lines[0] if len(lines) > 0 else ""
+            active_state = lines[1] if len(lines) > 1 else ""
+            enabled_state = lines[2] if len(lines) > 2 else ""
+            if load_state and load_state != "not-found":
+                return {
+                    "unit": unit,
+                    "found": True,
+                    "active": active_state == "active",
+                    "enabled": enabled_state in ("enabled", "static", "indirect"),
+                    "active_state": active_state or "inactive",
+                    "enabled_state": enabled_state or "disabled",
+                }
+        except (OSError, subprocess.SubprocessError):
+            break
+    return {
+        "unit": SUNSHINE_PRIMARY_UNIT,
+        "found": False,
+        "active": False,
+        "enabled": False,
+        "active_state": "not-found",
+        "enabled_state": "not-found",
+    }
+
+
 class RemotePage(Gtk.Box):
     SUBTABS = (
         ("streaming", "Streaming & SSH", "串流与 SSH"),
@@ -55,10 +106,11 @@ class RemotePage(Gtk.Box):
         grid = pack(page, card_grid(wide, 12))
 
         sun = bento_card(tr("SUNSHINE STREAMING HOST", "Sunshine 串流服务"),
-                         tr("Controls user sunshine.service for Moonlight streaming clients",
-                            "启停用户级 sunshine.service，供 Moonlight 客户端连接串流"),
+                         tr("Controls user app-dev.lizardbyte.app.Sunshine.service for Moonlight streaming clients",
+                            "启停用户级 app-dev.lizardbyte.app.Sunshine.service，供 Moonlight 客户端连接串流"),
                          icon_name="video-display-symbolic", live=True, requires=("sunshine",))
         pack(sun, omni_switch(self.panel, "remote.sunshine_enabled", tr("Enable Sunshine user service", "启用 Sunshine 后台服务"))[0])
+        self.sunshine_status_box = pack(sun, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4))
         grid_add(grid, sun)
 
         ssh = bento_card(tr("OPENSSH SERVER", "OpenSSH 远程登录"),
@@ -135,17 +187,42 @@ class RemotePage(Gtk.Box):
         self.subtabs.cycle(delta)
 
     def refresh(self):
-        def probe_adb():
+        def probe_all():
+            sunshine = probe_sunshine_service()
             if not shutil.which("adb"):
-                return None
-            try:
-                res = subprocess.run(["adb", "devices", "-l"], capture_output=True, text=True, timeout=4)
-                lines = [ln.strip() for ln in res.stdout.splitlines()[1:] if ln.strip()]
-                return lines
-            except (OSError, subprocess.SubprocessError):
-                return []
+                devices = None
+            else:
+                try:
+                    res = subprocess.run(["adb", "devices", "-l"], capture_output=True, text=True, timeout=4)
+                    devices = [ln.strip() for ln in res.stdout.splitlines()[1:] if ln.strip()]
+                except (OSError, subprocess.SubprocessError):
+                    devices = []
+            return sunshine, devices
 
-        self.panel.work(probe_adb, self._render_adb)
+        self.panel.work(probe_all, self._render_remote)
+
+    def _render_remote(self, payload):
+        sunshine, devices = payload
+        self._render_sunshine(sunshine)
+        self._render_adb(devices)
+
+    def _render_sunshine(self, st: dict):
+        for child in self.sunshine_status_box.get_children():
+            child.destroy()
+        unit = st.get("unit") or SUNSHINE_PRIMARY_UNIT
+        if not st.get("found"):
+            badge_txt, kind = tr("Unit not found", "未检测到服务单元"), "warn"
+        elif st.get("active"):
+            badge_txt, kind = tr("Active", "运行中"), "ok"
+        elif st.get("enabled"):
+            badge_txt, kind = tr("Enabled (stopped)", "已启用（未运行）"), "info"
+        else:
+            badge_txt, kind = tr("Inactive", "未运行"), "info"
+        pack(self.sunshine_status_box, data_row(
+            wrap_label(unit, "hint"),
+            status_badge(badge_txt, kind),
+        ))
+        self.sunshine_status_box.show_all()
 
     def _render_adb(self, devices):
         for child in self.adb_box.get_children():

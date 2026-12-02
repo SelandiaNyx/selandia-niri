@@ -13,6 +13,9 @@ Design principle:
 """
 from __future__ import annotations
 
+import grp
+import os
+import pwd
 import subprocess
 
 import gi
@@ -34,6 +37,30 @@ from omni_ui import (
     omni_switch,
 )
 import panel_configs
+
+
+def probe_gamemode_group(*, group_name: str = "gamemode") -> dict:
+    """Check whether the current user belongs to the ``gamemode`` group for renice/ioprio."""
+    uid = os.getuid()
+    try:
+        pw = pwd.getpwuid(uid)
+        user = pw.pw_name
+        primary_gid = pw.pw_gid
+    except KeyError:
+        user = os.environ.get("USER", str(uid))
+        primary_gid = os.getgid()
+    try:
+        gr = grp.getgrnam(group_name)
+    except KeyError:
+        return {"group_exists": False, "in_group": False, "active_in_session": False, "user": user}
+    in_db = user in gr.gr_mem or primary_gid == gr.gr_gid
+    active = gr.gr_gid in os.getgroups() or primary_gid == gr.gr_gid
+    return {
+        "group_exists": True,
+        "in_group": in_db or active,
+        "active_in_session": active,
+        "user": user,
+    }
 
 
 class GamingPage(Gtk.Box):
@@ -176,9 +203,14 @@ class GamingPage(Gtk.Box):
             panel=self.panel,
             config_id="desk.gamemode",
         )
-        self.gm_renice = Gtk.SpinButton.new_with_range(-20, 19, 1)
+        self.gm_renice = Gtk.SpinButton.new_with_range(0, 20, 1)
         self.gm_renice.set_value(10)
-        pack(gm_card, setting_row(tr("CPU renice priority", "CPU 调度优先级（renice）"), self.gm_renice))
+        pack(gm_card, setting_row(
+            tr("CPU renice (0–20, negated to nice -N)", "CPU 优先级（0–20，正数 N 生效为负 nice 值）"),
+            self.gm_renice,
+            tr("Per gamemoded(8), renice=10 applies nice -10 and requires gamemode group membership",
+               "按 gamemoded(8) 规范，设为 10 即 nice 负值 -10，需加入 gamemode 组生效"),
+        ))
 
         self.gm_ioprio = Gtk.SpinButton.new_with_range(0, 7, 1)
         self.gm_ioprio.set_value(0)
@@ -192,13 +224,17 @@ class GamingPage(Gtk.Box):
 
         self.gm_desiredgov = Gtk.ComboBoxText()
         self.gm_defaultgov = Gtk.ComboBoxText()
-        for gov in ("powersave", "performance", "schedutil"):
-            self.gm_desiredgov.append(gov, gov)
-            self.gm_defaultgov.append(gov, gov)
-        self.gm_desiredgov.set_active_id("powersave")
-        self.gm_defaultgov.set_active_id("powersave")
+        self._populate_gamemode_governors()
         pack(gm_card, setting_row(tr("Game governor (desiredgov)", "游戏调频器（desiredgov）"), self.gm_desiredgov))
         pack(gm_card, setting_row(tr("Default governor (defaultgov)", "默认调频器（defaultgov）"), self.gm_defaultgov))
+
+        pack(gm_card, wrap_label(
+            tr(
+                "PPD guidance: on Intel HWP (intel_pstate) or power-profiles-daemon systems, keep desiredgov and defaultgov set to powersave when [custom] hooks delegate EPP switching to PPD to prevent governor conflicts.",
+                "PPD 协同说明：在 Intel（intel_pstate）与 power-profiles-daemon 环境下，若由 [custom] 钩子联动切换 EPP，请保持 desiredgov 与 defaultgov 均为 powersave，避免与 PPD 互相覆盖调频策略。",
+            ),
+            "hint",
+        ))
 
         self.gm_hooks_box = pack(gm_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4))
         gm_save_btn = style(Gtk.Button(label=tr("Review Diff & Save gamemode.ini", "对比差异并保存配置")), "accent-button")
@@ -209,10 +245,25 @@ class GamingPage(Gtk.Box):
         self._load_gamemode_structured()
         return page
 
+    def _populate_gamemode_governors(self, extra_selected: tuple[str, ...] = ()) -> list[str]:
+        avail = config_structured.available_cpu_governors()
+        for combo in (self.gm_desiredgov, self.gm_defaultgov):
+            combo.remove_all()
+            for gov in avail:
+                combo.append(gov, gov)
+            for item in extra_selected:
+                if item and item not in avail:
+                    combo.append(item, f"{item} ({tr('unavailable', '本机不可用')})")
+        default_pick = "powersave" if "powersave" in avail else avail[0]
+        self.gm_desiredgov.set_active_id(default_pick)
+        self.gm_defaultgov.set_active_id(default_pick)
+        return avail
+
     def _load_gamemode_structured(self):
         raw = cfg_backend.read_config("desk.gamemode").get("content", "")
         self._gm_orig_text = raw
         parsed = config_structured.gamemode_parse(raw)
+        self._populate_gamemode_governors((parsed["desiredgov"], parsed["defaultgov"]))
         self.gm_renice.set_value(int(parsed["renice"]))
         self.gm_ioprio.set_value(int(parsed["ioprio"]))
         self.gm_softrealtime.set_active_id(parsed["softrealtime"])
@@ -220,6 +271,26 @@ class GamingPage(Gtk.Box):
         self.gm_defaultgov.set_active_id(parsed["defaultgov"])
         for ch in self.gm_hooks_box.get_children():
             ch.destroy()
+
+        grp_info = probe_gamemode_group()
+        if grp_info["active_in_session"]:
+            grp_badge = status_badge(tr("In gamemode group", "已加入 gamemode 组"), "ok")
+        elif grp_info["in_group"]:
+            grp_badge = status_badge(tr("In group (re-login to activate)", "已加入（重新登录生效）"), "warn")
+        else:
+            grp_badge = status_badge(tr("Not in gamemode group", "未加入 gamemode 组"), "warn")
+        pack(self.gm_hooks_box, data_row(
+            wrap_label(tr("User gamemode group membership", "当前用户 gamemode 组权限"), "control-label"),
+            grp_badge,
+        ))
+        if not grp_info["in_group"]:
+            add_cmd = f"sudo usermod -aG gamemode {grp_info['user']}"
+            pack(self.gm_hooks_box, wrap_label(
+                tr("Add your user to enable renice/ioprio: {cmd} (then re-login).",
+                   "加入该组后方可启用 renice 与 ioprio：{cmd}（执行后重新登录）。").format(cmd=add_cmd),
+                "hint",
+            ))
+
         managed = parsed.get("custom_managed_by_selandia", False)
         badge = status_badge(
             tr("Managed by Selandia", "由 Selandia 托管") if managed else tr("Custom hooks", "自定义钩子"),

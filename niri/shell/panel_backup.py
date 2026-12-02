@@ -131,14 +131,20 @@ class BackupPage(Gtk.Box):
         grid = pack(page, card_grid(wide, 12))
 
         snap = bento_card(tr("SNAPPER BTRFS PROTECTION", "Snapper 自动系统快照"),
-                          tr("Controls snapper-timeline.timer & grub-btrfsd.service via Polkit",
-                             "通过 Polkit 控制 Snapper 定时时间轴快照与 GRUB 可启动快照菜单同步"),
+                          tr("Controls snapper-timeline.timer paired with snapper-cleanup.timer, plus grub-btrfsd.service via Polkit",
+                             "通过 Polkit 联动控制 snapper-timeline.timer 与 snapper-cleanup.timer（自动清理旧快照）及 GRUB 快照菜单同步"),
                           icon_name="document-save-symbolic", live=True, requires=("snapper",))
-        pack(snap, omni_switch(self.panel, "backup.snapper_timeline", tr("Hourly & daily automatic timeline snapshots", "开启定时时间轴快照（snapper-timeline.timer）"))[0])
+        pack(snap, omni_switch(
+            self.panel, "backup.snapper_timeline",
+            tr("Hourly & daily automatic timeline snapshots", "开启定时时间轴快照（联动清理定时器）"),
+            tr("Pairs snapper-timeline.timer with snapper-cleanup.timer so old snapshots are pruned automatically",
+               "同时启用 snapper-timeline.timer 与 snapper-cleanup.timer，防止旧快照无限堆积"),
+        )[0])
         pack(snap, omni_switch(self.panel, "backup.grub_btrfs_sync", tr("Expose bootable snapshots in GRUB menu (grub-btrfs)", "在 GRUB 开机菜单自动挂载可启动快照"))[0])
+        self.snapper_cleanup_box = pack(snap, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4))
         pack(snap, omni_action_grid([
             (tr("List root snapshots (terminal)", "终端查看系统快照"), "document-open-recent-symbolic",
-             lambda: self.panel.launch_external(run_terminal_command(["snapper", "-c", "root", "list"],
+             lambda: self.panel.launch_external(run_terminal_command(["sudo", "snapper", "-c", "root", "list"],
                                                                      title=tr("Snapper Root Snapshots", "Snapper 系统快照"))),
              ("snapper",)),
             (tr("Inspect Backup Timers", "查看备份定时任务"), "preferences-system-time-symbolic",
@@ -299,6 +305,21 @@ class BackupPage(Gtk.Box):
             ))
 
         self._run_audit()
+
+        for child in self.snapper_cleanup_box.get_children():
+            child.destroy()
+        cleanup_enabled = system_audit._unit_enabled("snapper-cleanup.timer", user=False)
+        timeline_enabled = system_audit._unit_enabled("snapper-timeline.timer", user=False)
+        pack(self.snapper_cleanup_box, data_row(
+            wrap_label("snapper-cleanup.timer", "control-label"),
+            status_badge(
+                tr("Paired & enabled", "已联动启用") if cleanup_enabled else (
+                    tr("Disabled (enable with timeline)", "未启用（建议与时间轴同开）") if timeline_enabled else tr("Not active", "未启用")
+                ),
+                "ok" if cleanup_enabled else ("warn" if timeline_enabled else "info"),
+            ),
+        ))
+        self.snapper_cleanup_box.show_all()
 
         for child in self.restic_box.get_children():
             child.destroy()

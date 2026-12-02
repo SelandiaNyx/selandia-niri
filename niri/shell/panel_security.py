@@ -1,6 +1,9 @@
 """Security, UFW Firewall, Microphone Kill-Switch & Account Settings."""
 from __future__ import annotations
 
+import shutil
+import subprocess
+
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
@@ -25,6 +28,31 @@ from omni_ui import (
     omni_switch,
 )
 import security_backend as backend
+
+
+def probe_docker_ufw_caveat(ufw: dict | None = None) -> dict:
+    """Detect whether both Docker and UFW are installed/active so DOCKER-USER guidance is shown."""
+    ufw_data = ufw or {}
+    ufw_installed = bool(ufw_data.get("installed"))
+    ufw_active = bool(ufw_data.get("active"))
+    docker_installed = bool(ufw_data.get("docker_installed")) or bool(shutil.which("docker"))
+    docker_active = bool(ufw_data.get("docker_active"))
+    if not docker_active and docker_installed and shutil.which("systemctl"):
+        for unit in ("docker.service", "docker.socket"):
+            try:
+                res = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=3)
+                if (res.stdout or "").strip() == "active":
+                    docker_active = True
+                    break
+            except (OSError, subprocess.SubprocessError):
+                break
+    return {
+        "show": bool(ufw_installed and (docker_installed or docker_active)),
+        "docker_installed": docker_installed,
+        "docker_active": docker_active,
+        "ufw_installed": ufw_installed,
+        "ufw_active": ufw_active,
+    }
 
 
 class SecurityPage(Gtk.Box):
@@ -95,6 +123,9 @@ class SecurityPage(Gtk.Box):
         pack(add_row, add_btn)
 
         self.fw_policy_label = pack(fw_card, wrap_label("", "hint"))
+        self.docker_caveat_box = pack(fw_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4))
+        self.docker_caveat_box.set_no_show_all(True)
+        self.docker_caveat_box.hide()
         self.rules_box = pack(fw_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         pack(page, fw_card)
         return page
@@ -149,7 +180,10 @@ class SecurityPage(Gtk.Box):
         self._set_notice(tr("Reading security and firewall state…", "正在读取防火墙与账户状态…"))
 
         def read():
-            return backend.read_ufw(privileged=privileged), backend.read_account_state()
+            ufw = backend.read_ufw(privileged=privileged)
+            acc = backend.read_account_state()
+            caveat = probe_docker_ufw_caveat(ufw)
+            return ufw, acc, caveat
 
         self.panel.work(read, self._render, self._failed)
 
@@ -158,9 +192,36 @@ class SecurityPage(Gtk.Box):
         self._set_notice(str(err))
 
     def _render(self, payload):
-        ufw, acc = payload
+        if len(payload) == 3:
+            ufw, acc, caveat = payload
+        else:
+            ufw, acc = payload
+            caveat = probe_docker_ufw_caveat(ufw)
         self.busy = False
         self._set_notice("")
+
+        for child in self.docker_caveat_box.get_children():
+            child.destroy()
+        if caveat.get("show"):
+            state_tag = (
+                tr("Docker + UFW active", "Docker 与 UFW 均已启用")
+                if (caveat.get("docker_active") and caveat.get("ufw_active"))
+                else tr("Docker + UFW caveat", "Docker 与 UFW 共存提示")
+            )
+            pack(self.docker_caveat_box, data_row(
+                wrap_label(tr("Docker iptables / DOCKER-USER note", "Docker 转发与 DOCKER-USER 链提示"), "control-label"),
+                status_badge(state_tag, "warn"),
+            ))
+            pack(self.docker_caveat_box, wrap_label(
+                tr("Docker inserts its own iptables/nftables forwarding rules so published ports (-p) bypass UFW INPUT rules. Bind local containers to 127.0.0.1 or add ingress filters in the DOCKER-USER chain.",
+                   "Docker 会直接写入防火墙转发规则，映射端口可能绕过 UFW 入站限制；建议本地容器仅绑定 127.0.0.1，或在 DOCKER-USER 链中添加过滤规则。"),
+                "hint",
+            ))
+            self.docker_caveat_box.set_no_show_all(False)
+            self.docker_caveat_box.show_all()
+        else:
+            self.docker_caveat_box.set_no_show_all(True)
+            self.docker_caveat_box.hide()
 
         self._guard = True
         self.fw_switch.set_sensitive(ufw["installed"])

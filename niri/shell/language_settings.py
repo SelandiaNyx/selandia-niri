@@ -21,6 +21,7 @@ import tempfile
 BASE = Path(__file__).resolve().parent.parent
 UI_LANGUAGES = ("system", "zh_CN", "en_US")
 LOCALE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}\Z")
+LANGUAGE_LIST_RE = re.compile(r"[A-Za-z0-9_.@:-]{1,160}\Z")
 OVERRIDES = ("LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE",
              "LC_MONETARY", "LC_MESSAGES", "LC_PAPER", "LC_NAME", "LC_ADDRESS",
              "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION")
@@ -66,14 +67,24 @@ def read_preferences(*, state_path=None):
     return dict(result)
 
 
-def resolve_ui_language(code=None, *, state_path=None):
+def resolve_ui_language(code=None, *, state_path=None, user_locale_path=None):
     if code in ("zh_CN", "en_US"):
         return code
     preferences = read_preferences(state_path=state_path)
     code = code or preferences["ui_language"]
     if code == "system":
-        code = preferences["session_locale"] or next(
-            (os.environ[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(key)), "en_US")
+        env_code = next(
+            (os.environ[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(key)), ""
+        )
+        if preferences["session_locale"]:
+            code = preferences["session_locale"]
+        elif env_code:
+            code = env_code
+        else:
+            user_conf = read_locale_conf(
+                Path(user_locale_path) if user_locale_path is not None else user_locale_conf_path()
+            )
+            code = next((user_conf[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if user_conf.get(key)), "en_US")
     return "zh_CN" if str(code).lower().startswith("zh") else "en_US"
 
 
@@ -175,28 +186,63 @@ def validate_locale(value, *, locales=None):
     return re.sub(r"\.utf-?8(?=@|$)", ".UTF-8", match, flags=re.IGNORECASE)
 
 
-def read_system_locale(*, path=Path("/etc/locale.conf")):
+def user_locale_conf_path(config_home=None) -> Path:
+    """Return per-user ``locale.conf`` path (``$XDG_CONFIG_HOME/locale.conf``)."""
+    config = Path(config_home or os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+    return config / "locale.conf"
+
+
+def read_locale_conf(path) -> dict[str, str]:
+    """Parse ``LANG`` and ``LC_*`` / ``LANGUAGE`` overrides from a ``locale.conf`` file."""
+    allowed_keys = {"LANG", *OVERRIDES}
+    parsed: dict[str, str] = {}
     try:
-        for line in Path(path).read_text().splitlines():
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
             fields = shlex.split(line, comments=True)
-            if len(fields) == 1 and fields[0].startswith("LANG="):
-                value = fields[0][5:]
-                if LOCALE_RE.fullmatch(value):
-                    return value
+            if len(fields) != 1 or "=" not in fields[0]:
+                continue
+            key, value = fields[0].split("=", 1)
+            if key not in allowed_keys or not value:
+                continue
+            pattern = LANGUAGE_LIST_RE if key == "LANGUAGE" else LOCALE_RE
+            if pattern.fullmatch(value):
+                parsed[key] = value
     except (OSError, ValueError):
         pass
-    return "C.UTF-8"
+    return parsed
 
 
-def read_state(*, state_path=None, system_path=Path("/etc/locale.conf")):
+def read_system_locale(*, path=Path("/etc/locale.conf")):
+    return read_locale_conf(path).get("LANG", "C.UTF-8")
+
+
+def read_state(*, state_path=None, system_path=Path("/etc/locale.conf"), user_locale_path=None):
     preferences = read_preferences(state_path=state_path)
     locales = available_locales()
     keys = {_locale_key(item) for item in locales}
-    return {"preferences": preferences, "ui_language": resolve_ui_language(state_path=state_path),
-            "locales": locales, "session_locale": preferences["session_locale"] or os.environ.get("LANG", "C.UTF-8"),
-            "system_locale": read_system_locale(path=system_path),
-            "overrides": {key: os.environ[key] for key in OVERRIDES if os.environ.get(key)},
-            "missing_common": [item for item in ("zh_CN.UTF-8", "en_US.UTF-8") if _locale_key(item) not in keys]}
+    system_conf = read_locale_conf(system_path)
+    user_conf = read_locale_conf(
+        Path(user_locale_path) if user_locale_path is not None else user_locale_conf_path()
+    )
+    system_overrides = {key: system_conf[key] for key in OVERRIDES if key in system_conf}
+    user_overrides = {key: user_conf[key] for key in OVERRIDES if key in user_conf}
+    env_overrides = {key: os.environ[key] for key in OVERRIDES if os.environ.get(key)}
+    effective_overrides = {**system_overrides, **user_overrides, **env_overrides}
+    user_locale = user_conf.get("LANG", "")
+    session_locale = preferences["session_locale"] or os.environ.get("LANG") or user_locale or "C.UTF-8"
+    return {
+        "preferences": preferences,
+        "ui_language": resolve_ui_language(state_path=state_path, user_locale_path=user_locale_path),
+        "locales": locales,
+        "session_locale": session_locale,
+        "system_locale": system_conf.get("LANG", "C.UTF-8"),
+        "user_locale": user_locale,
+        "overrides": env_overrides,
+        "system_locale_overrides": system_overrides,
+        "user_locale_overrides": user_overrides,
+        "effective_overrides": effective_overrides,
+        "missing_common": [item for item in ("zh_CN.UTF-8", "en_US.UTF-8") if _locale_key(item) not in keys],
+    }
 
 
 def _paths(config_home=None, niri_home=None):

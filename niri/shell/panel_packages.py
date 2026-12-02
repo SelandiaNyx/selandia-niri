@@ -205,6 +205,10 @@ class PackagesPage(Gtk.Box):
 
         pkg_actions = pack(pkg_card, Gtk.Box(spacing=8))
         up_btn = style(Gtk.Button(label=tr("Full upgrade (terminal)", "终端完整升级")), "small-button")
+        up_btn.set_tooltip_text(tr(
+            "Runs official pacman -Syu upgrade and AUR upgrade (paru -Sua / yay -Sua) when an AUR helper is installed",
+            "依次执行官方源完整更新与 AUR 增量更新（若已安装 paru 或 yay）",
+        ))
         up_btn.connect("clicked", lambda _: self.panel.launch_external([self.panel.desktop_script(), "updates"]))
         self.clean_btn = style(Gtk.Button(label=tr("Clean cache…", "清理包缓存…")), "small-button")
         self.clean_btn.connect("clicked", lambda _: self._ask_clean_cache())
@@ -345,6 +349,18 @@ class PackagesPage(Gtk.Box):
         ))
 
         if pkg["updates_checked"]:
+            used_fallback = bool(pkg.get("used_fallback_qu")) or (
+                not shutil.which("checkupdates") and bool(pkg.get("pacman_available", True))
+            )
+            if used_fallback:
+                pack(self.updates_box, data_row(
+                    wrap_label(
+                        tr("pacman-contrib (checkupdates) is missing; fallback pacman -Qu reads cached local sync databases and may miss recent updates.",
+                           "未安装 pacman-contrib，已回退本地同步库检查，结果可能滞后，建议安装后重新检测。"),
+                        "hint",
+                    ),
+                    status_badge(tr("Cached DB", "本地缓存"), "warn"),
+                ))
             total = len(pkg["updates"]) + len(pkg["aur_updates"])
             if total == 0:
                 pack(self.updates_box, wrap_label(tr("System is up to date.", "所有软件包均为最新。"), "hint"))
