@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import grp
 import os
+from pathlib import Path
 import platform
 import pwd
 import re
@@ -14,6 +15,84 @@ import polkit_helper
 
 ENV = dict(os.environ, LC_ALL="C")
 _RULE_LINE_RE = re.compile(r"^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?(?:\s+(.*))?$")
+_UFW_ENABLED_RE = re.compile(r"^\s*ENABLED\s*=\s*['\"]?(yes|no)['\"]?\s*$", re.IGNORECASE)
+_UFW_DEFAULT_POLICY_MAP = {
+    "DROP": "deny",
+    "ACCEPT": "allow",
+    "ACCEPT_NO_TRACK": "allow",
+    "REJECT": "reject",
+}
+
+
+def read_ufw_conf_enabled(conf_path: str | Path = "/etc/ufw/ufw.conf") -> bool | None:
+    """Parse unprivileged ``/etc/ufw/ufw.conf`` ``ENABLED=yes|no`` setting."""
+    try:
+        text = Path(conf_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    result: bool | None = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = _UFW_ENABLED_RE.match(line)
+        if m:
+            result = m.group(1).lower() == "yes"
+    return result
+
+
+def _read_ufw_default_policies(default_path: str | Path = "/etc/default/ufw") -> tuple[str, str]:
+    """Read unprivileged ``DEFAULT_INPUT_POLICY`` / ``DEFAULT_OUTPUT_POLICY`` from ``/etc/default/ufw``."""
+    default_in = ""
+    default_out = ""
+    try:
+        text = Path(default_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return default_in, default_out
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v_clean = v.strip().strip('"').strip("'").upper()
+        if k == "DEFAULT_INPUT_POLICY":
+            default_in = _UFW_DEFAULT_POLICY_MAP.get(v_clean, "")
+        elif k == "DEFAULT_OUTPUT_POLICY":
+            default_out = _UFW_DEFAULT_POLICY_MAP.get(v_clean, "")
+    return default_in, default_out
+
+
+def _probe_docker_state() -> tuple[bool, bool]:
+    """Return ``(docker_installed, docker_active)`` using unprivileged probes."""
+    installed = bool(shutil.which("docker"))
+    active = False
+    if shutil.which("systemctl"):
+        try:
+            r = subprocess.run(
+                ["systemctl", "is-active", "docker.service"],
+                capture_output=True, text=True, env=ENV, timeout=3,
+            )
+            active = r.stdout.strip() == "active"
+            if active:
+                installed = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return installed, active
+
+
+def _docker_ufw_caveat(docker_active: bool, ufw_active: bool) -> str:
+    if not docker_active:
+        return ""
+    if ufw_active:
+        return tr(
+            "Docker (docker.service) is active alongside UFW: published container ports can bypass UFW input rules unless bound to 127.0.0.1 or filtered via the DOCKER-USER chain.",
+            "检测到 docker.service 与 UFW 同时运行：Docker 暴露端口可能绕过 UFW 入站规则，建议仅绑定 127.0.0.1 或在 DOCKER-USER 链中限制。",
+        )
+    return tr(
+        "Docker (docker.service) is active: when enabling UFW, bind container ports to 127.0.0.1 or configure the DOCKER-USER chain.",
+        "检测到 docker.service 正在运行：启用 UFW 后请将容器端口绑定至 127.0.0.1，或在 DOCKER-USER 链中配置访问控制。",
+    )
 
 
 def _parse_ufw_status(text: str) -> dict:
@@ -46,9 +125,20 @@ def _parse_ufw_status(text: str) -> dict:
 
 
 def read_ufw(*, privileged: bool = False) -> dict:
-    """Inspect UFW firewall state. Uses unprivileged check first; optional pkexec reads rules."""
+    """Inspect UFW firewall state.
+
+    Cross-checks ``/etc/ufw/ufw.conf`` (``ENABLED=yes``) alongside ``ufw.service``
+    so ``active (exited)`` + ``ENABLED=no`` never falsely reports an active firewall.
+    """
+    docker_installed, docker_active = _probe_docker_state()
     if not shutil.which("ufw"):
-        return {"installed": False, "active": False, "needs_auth": False, "default_in": "", "default_out": "", "rules": [], "service_enabled": False}
+        return {
+            "installed": False, "active": False, "needs_auth": False,
+            "default_in": "", "default_out": "", "rules": [],
+            "service_enabled": False, "service_active": False, "conf_enabled": None,
+            "docker_installed": docker_installed, "docker_active": docker_active,
+            "docker_warning": "",
+        }
     svc_active = False
     svc_enabled = False
     if shutil.which("systemctl"):
@@ -57,28 +147,78 @@ def read_ufw(*, privileged: bool = False) -> dict:
         r2 = subprocess.run(["systemctl", "is-enabled", "ufw.service"], capture_output=True, text=True, env=ENV, timeout=4)
         svc_enabled = r2.stdout.strip() == "enabled"
 
+    conf_enabled = read_ufw_conf_enabled()
+    file_default_in, file_default_out = _read_ufw_default_policies()
+
     if privileged:
-        verbose = polkit_helper.ufw_command(["status", "verbose"])
+        # Read numbered rules in a single Polkit prompt; reuse unprivileged /etc/default/ufw
+        # for default policies, falling back to `status verbose` only if defaults were unavailable.
         numbered = polkit_helper.ufw_command(["status", "numbered"])
-        parsed = _parse_ufw_status(verbose + "\n" + numbered)
-        return {"installed": True, "needs_auth": False, "service_enabled": svc_enabled, **parsed}
+        parsed = _parse_ufw_status(numbered)
+        if not parsed["default_in"] and file_default_in:
+            parsed["default_in"] = file_default_in
+        if not parsed["default_out"] and file_default_out:
+            parsed["default_out"] = file_default_out
+        if parsed["active"] and not parsed["default_in"] and not parsed["default_out"]:
+            verbose = polkit_helper.ufw_command(["status", "verbose"])
+            v_parsed = _parse_ufw_status(verbose)
+            parsed["default_in"] = v_parsed["default_in"]
+            parsed["default_out"] = v_parsed["default_out"]
+        return {
+            "installed": True, "needs_auth": False,
+            "service_enabled": svc_enabled, "service_active": svc_active,
+            "conf_enabled": conf_enabled,
+            "docker_installed": docker_installed, "docker_active": docker_active,
+            "docker_warning": _docker_ufw_caveat(docker_active, bool(parsed["active"])),
+            **parsed,
+        }
 
     # Unprivileged check (works if user has permission or ufw allows reading)
     try:
         res = subprocess.run(["ufw", "status", "numbered"], capture_output=True, text=True, env=ENV, timeout=4)
         if res.returncode == 0:
             parsed = _parse_ufw_status(res.stdout)
-            return {"installed": True, "needs_auth": False, "service_enabled": svc_enabled, **parsed}
+            if not parsed["default_in"] and file_default_in:
+                parsed["default_in"] = file_default_in
+            if not parsed["default_out"] and file_default_out:
+                parsed["default_out"] = file_default_out
+            return {
+                "installed": True, "needs_auth": False,
+                "service_enabled": svc_enabled, "service_active": svc_active,
+                "conf_enabled": conf_enabled,
+                "docker_installed": docker_installed, "docker_active": docker_active,
+                "docker_warning": _docker_ufw_caveat(docker_active, bool(parsed["active"])),
+                **parsed,
+            }
     except (OSError, subprocess.SubprocessError):
         pass
+
+    effective_active = bool(svc_active and conf_enabled) if conf_enabled is not None else bool(svc_active)
     return {
-        "installed": True, "active": svc_active, "needs_auth": True,
-        "default_in": "", "default_out": "", "rules": [], "service_enabled": svc_enabled,
+        "installed": True, "active": effective_active, "needs_auth": True,
+        "default_in": file_default_in if effective_active else "",
+        "default_out": file_default_out if effective_active else "",
+        "rules": [],
+        "service_enabled": svc_enabled, "service_active": svc_active,
+        "conf_enabled": conf_enabled,
+        "docker_installed": docker_installed, "docker_active": docker_active,
+        "docker_warning": _docker_ufw_caveat(docker_active, effective_active),
     }
 
 
 def set_ufw_enabled(enabled: bool) -> str:
-    return polkit_helper.ufw_command(["enable" if enabled else "disable"])
+    """Enable/disable UFW rules AND persist ``ufw.service`` across reboots (Arch Wiki)."""
+    if enabled:
+        out = polkit_helper.ufw_command(["enable"])
+        polkit_helper.systemctl_system("enable", "ufw.service", now=True)
+        _docker_inst, docker_active = _probe_docker_state()
+        caveat = _docker_ufw_caveat(docker_active, True)
+        if caveat:
+            return f"{out}\n{caveat}".strip()
+        return out
+    out = polkit_helper.ufw_command(["disable"])
+    polkit_helper.systemctl_system("disable", "ufw.service", now=True)
+    return out
 
 
 def set_ufw_default(direction: str, policy: str) -> str:

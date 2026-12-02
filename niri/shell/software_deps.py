@@ -133,6 +133,31 @@ def aur_helper_name() -> str:
     return ""
 
 
+def multilib_enabled(*, pacman_conf: Path = Path("/etc/pacman.conf")) -> bool:
+    """Return True if the Arch ``[multilib]`` repository is enabled."""
+    if shutil.which("pacman-conf"):
+        try:
+            res = subprocess.run(["pacman-conf", "--repo-list"], capture_output=True, text=True, timeout=3)
+            if res.returncode == 0:
+                repos = {ln.strip() for ln in res.stdout.splitlines() if ln.strip()}
+                return "multilib" in repos
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        for raw in Path(pacman_conf).read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if line == "[multilib]":
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def multilib_packages_in(pkgs: list[str] | tuple[str, ...]) -> list[str]:
+    """Return any packages in ``pkgs`` that require Arch's ``[multilib]`` repository."""
+    return [p for p in pkgs if p == "steam" or p.startswith("lib32-")]
+
+
 # Packages cleanly superseded by Niri 26.04 native features or our native GTK/D-Bus Control Center.
 REDUNDANT_PACKAGES: tuple[RedundantPkg, ...] = (
     RedundantPkg("fuzzel", "Anyrun + native GTK Clipboard / Power / Palette", "Anyrun + 原生剪贴板 / 电源菜单 / 命令面板"),
@@ -194,17 +219,19 @@ SUBMENU_DEPS: dict[str, tuple[SoftwareDep, ...]] = {
     "gaming": (
         _dep("gamemode", "gamemoded", "Automatic game CPU/I/O boost daemon", "游戏自动性能加速守护", "game_booster", required=False),
         _dep("lib32-gamemode", "", "32-bit Steam/Proton GameMode hook", "32 位 Steam/Proton 游戏加速钩子", "game_booster_32", required=False),
+        _dep("lib32-pipewire", "", "32-bit PipeWire audio runtime for Steam & Wine", "32 位 Steam 与 Wine 游戏 PipeWire 音频支持", "audio_engine_32", required=False),
         _dep("mangohud", "mangohud", "In-game FPS & frametime HUD overlay", "游戏内实时帧率与帧时间叠加层", "fps_overlay", required=False),
         _dep("gamescope", "gamescope", "Micro-compositor upscaling & HDR wrapper", "Gamescope 超分与 HDR 微合成器", "game_compositor", required=False),
         _dep("steam", "steam", "Steam client & Proton runtime", "Steam 平台与 Proton 兼容层", "steam_client", required=False),
         _dep("lutris", "lutris", "Non-Steam PC & Wine library manager", "非 Steam 与 Wine 游戏库管理", "wine_library", required=False),
-        _dep("protonplus", "protonplus", "GE-Proton & Wine runner updater", "GE-Proton 兼容层版本管理器", "proton_manager", required=False),
+        _dep("protonplus", "protonplus", "GE-Proton & Wine runner updater", "GE-Proton 兼容层版本管理器", "proton_manager", source="aur", required=False),
         _dep("waydroid", "waydroid", "Native Wayland Android container", "Waydroid 原生安卓应用容器", "android_container", required=False),
     ),
     "network": (
         _dep("networkmanager", "nmcli", "Wi-Fi scan, Ethernet, DNS & Hotspot", "Wi-Fi 扫描、有线、DNS 与个人热点", "network_daemon"),
+        _dep("dnsmasq", "dnsmasq", "Local DHCP/DNS server for Wi-Fi hotspot sharing", "Wi-Fi 个人热点所需的 DHCP 与 DNS 服务", "dns_dhcp_server", required=False),
         _dep("tailscale", "tailscale", "Zero-config WireGuard mesh VPN & exit node", "Tailscale 零配置 WireGuard 异地组网", "mesh_vpn", required=False),
-        _dep("mihomo", "mihomo", "Rule-based proxy & TUN routing core", "Mihomo 规则代理与 TUN 透明分流内核", "proxy_core", required=False),
+        _dep("mihomo", "mihomo", "Rule-based proxy & TUN routing core", "Mihomo 规则代理与 TUN 透明分流内核", "proxy_core", source="aur", required=False),
         _dep("bind", "dig", "DNS lookup & latency diagnostics", "DNS 解析与网络延迟诊断工具", "dns_diag", required=False),
     ),
     "bluetooth": (
@@ -229,15 +256,16 @@ SUBMENU_DEPS: dict[str, tuple[SoftwareDep, ...]] = {
     "sound": (
         _dep("pipewire", "pipewire", "Low-latency PipeWire audio engine", "PipeWire 低延迟音频服务", "audio_engine"),
         _dep("wireplumber", "wpctl", "Session manager & default routing", "WirePlumber 音频路由与会话管理", "audio_session"),
-        _dep("pipewire-pulse", "pactl", "PulseAudio stream mixer bridge", "应用独立音量与流控制接口", "audio_pulse_bridge"),
+        _dep("pipewire-pulse", "pipewire-pulse", "PulseAudio stream mixer bridge", "应用独立音量与流控制接口", "audio_pulse_bridge"),
+        _dep("pipewire-alsa", "", "ALSA compatibility routing through PipeWire", "ALSA 应用路由至 PipeWire 音频引擎", "audio_alsa_bridge"),
         _dep("easyeffects", "easyeffects", "Real-time EQ, spatial audio & AI mic denoise", "实时均衡器、空间音效与 AI 降噪", "audio_dsp", required=False),
         _dep("lsp-plugins-lv2", "", "High-precision LV2 equalizer & compressor plugins", "EasyEffects 高精度 10 段均衡器插件包", "audio_dsp_plugins", required=False),
-        _dep("cava", "cava", "Real-time audio spectrum visualizer", "实时音频频谱可视化", "audio_visualizer", source="aur", required=False),
+        _dep("cava", "cava", "Real-time audio spectrum visualizer", "实时音频频谱可视化", "audio_visualizer", required=False),
     ),
     "input": (
         _dep("niri", "niri", "Keyboard repeat, XKB & pointer engine", "Niri 原生键盘重复、XKB 与指针引擎", "compositor"),
         _dep("fcitx5", "fcitx5", "Wayland native input method framework", "Fcitx 5 原生输入法框架", "ime_core"),
-        _dep("fcitx5-configtool", "fcitx5-configtool", "Fcitx 5 graphical settings editor", "Fcitx 5 图形配置工具", "ime_gui", required=False),
+        _dep("fcitx5-configtool", "fcitx5-config-qt", "Fcitx 5 graphical settings editor", "Fcitx 5 图形配置工具", "ime_gui", required=False),
         _dep("fcitx5-rime", "", "Rime Chinese input engine", "中州韵 Rime 输入法引擎", "ime_engine", required=False),
         _dep("keyd", "keyd", "System-wide key remapping & macro layers", "系统级全局改键与宏层守护", "key_remapper", required=False),
         _dep("piper", "piper", "Gaming mouse DPI & polling rate configurator", "游戏鼠标 DPI 与回报率配置工具", "mouse_config", required=False),
@@ -302,6 +330,7 @@ SUBMENU_DEPS: dict[str, tuple[SoftwareDep, ...]] = {
         _dep("rate-mirrors", "rate-mirrors", "Fastest Arch mirrorlist optimizer", "Arch 最快镜像源测速优选", "mirror_ranker", required=False),
         _dep("docker", "docker", "OCI container engine", "Docker 容器运行时引擎", "container_engine", required=False),
         _dep("docker-compose", "docker-compose", "Multi-container Compose orchestration", "Docker Compose 多容器编排", "container_compose", required=False),
+        _dep("podman", "podman", "Daemonless rootless OCI container engine", "无守护进程 Rootless 容器引擎", "rootless_container", required=False),
         _dep("distrobox", "distrobox", "Isolated Ubuntu/Fedora Linux container environments", "Distrobox 多发行版容器开发环境", "linux_subsystem", required=False),
         _dep("flatpak", "flatpak", "Sandboxed universal desktop apps", "Flatpak 沙盒跨发行版桌面应用", "universal_apps", required=False),
     ),
@@ -320,6 +349,7 @@ SUBMENU_DEPS: dict[str, tuple[SoftwareDep, ...]] = {
     "virtualization": (
         _dep("qemu-desktop", "qemu-system-x86_64", "KVM/QEMU hardware virtual machines", "KVM/QEMU 硬件加速虚拟机引擎", "vm_hypervisor", required=False),
         _dep("libvirt", "virsh", "Virtual machine daemon & virtual networking", "Libvirt 虚拟机管理与虚拟网卡", "vm_daemon", required=False),
+        _dep("dnsmasq", "dnsmasq", "Virtual NAT networking DHCP/DNS for Libvirt VMs", "Libvirt 虚拟机默认 NAT 网络所需的 DHCP 与 DNS 服务", "dns_dhcp_server", required=False),
         _dep("virt-manager", "virt-manager", "Graphical VM console & SPICE viewer", "图形虚拟机控制台与显示器", "vm_gui", required=False),
         _dep("ollama", "ollama", "Local LLM inference server", "Ollama 本地大模型推理引擎", "local_llm", required=False),
         _dep("bubblewrap", "bwrap", "Lightweight kernel namespace sandboxing", "Bubblewrap 轻量级内核命名空间沙盒", "app_sandbox", required=False),
@@ -590,7 +620,9 @@ def build_install_command_preview(repo_pkgs: list[str], aur_pkgs: list[str]) -> 
         parts.append("sudo pacman -Syu --needed -- " + " ".join(clean_repo))
     if clean_aur:
         helper = aur_helper_name() or "paru"
-        parts.append(f"{helper} -S --needed -- " + " ".join(clean_aur))
+        # AUR-only installs MUST still perform a full -Syu sync to avoid partial upgrades.
+        aur_flag = "-S" if clean_repo else "-Syu"
+        parts.append(f"{helper} {aur_flag} --needed -- " + " ".join(clean_aur))
     return " && ".join(parts)
 
 
@@ -606,7 +638,13 @@ def build_cleanup_command_preview(pkgs: list[str]) -> str:
     return "sudo pacman -Rn -- " + " ".join(clean)
 
 
-def run_terminal_install(repo_pkgs: list[str], aur_pkgs: list[str], *, title: str = "") -> list[str]:
+def run_terminal_install(
+    repo_pkgs: list[str],
+    aur_pkgs: list[str],
+    *,
+    title: str = "",
+    check_multilib: bool = True,
+) -> list[str]:
     """Return safe argv to launch an interactive held terminal executing the Arch install."""
     import shlex
 
@@ -614,6 +652,13 @@ def run_terminal_install(repo_pkgs: list[str], aur_pkgs: list[str], *, title: st
     clean_aur = [p for p in _dedupe(aur_pkgs) if valid_package_name(p)]
     if not clean_repo and not clean_aur:
         raise ValueError(tr("All selected packages are already installed.", "所选软件包均已安装，无需重复安装。"))
+    if check_multilib:
+        ml_pkgs = multilib_packages_in(clean_repo)
+        if ml_pkgs and not multilib_enabled():
+            raise RuntimeError(tr(
+                f"Repository [multilib] is disabled in /etc/pacman.conf; enable [multilib] before installing: {', '.join(ml_pkgs)}",
+                f"/etc/pacman.conf 中尚未启用 [multilib] 软件源，请先开启后再安装：{', '.join(ml_pkgs)}",
+            ))
     script_lines = ["set -euo pipefail"]
     if clean_repo:
         quoted = " ".join(shlex.quote(p) for p in clean_repo)
@@ -623,16 +668,17 @@ def run_terminal_install(repo_pkgs: list[str], aur_pkgs: list[str], *, title: st
     if clean_aur:
         quoted = " ".join(shlex.quote(p) for p in clean_aur)
         helper = aur_helper_name()
+        aur_flag = "-S" if clean_repo else "-Syu"
         if helper:
             q_helper = shlex.quote(helper)
-            banner = shlex.quote(f"==> [AUR] {helper} -S --needed -- {' '.join(clean_aur)}")
+            banner = shlex.quote(f"==> [AUR] {helper} {aur_flag} --needed -- {' '.join(clean_aur)}")
             script_lines.append(f"printf '\\n%s\\n' {banner}")
-            script_lines.append(f"{q_helper} -S --needed -- {quoted}")
+            script_lines.append(f"{q_helper} {aur_flag} --needed -- {quoted}")
         else:
             msg = shlex.quote(tr(
                 "Neither paru nor yay was found. Install an AUR helper first, then run:",
                 "未检测到 paru 或 yay，请先安装 AUR 助手后再执行：",
-            ) + " paru -S --needed -- ")
+            ) + f" paru {aur_flag} --needed -- ")
             raw_pkgs = shlex.quote(" ".join(clean_aur))
             script_lines.append(f"printf '\\n[AUR] %s%s\\n' {msg} {raw_pkgs}")
     done_msg = shlex.quote(tr(

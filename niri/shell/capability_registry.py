@@ -353,8 +353,8 @@ def _apply_value_inner(key: str, value, *, prev, installed_pkgs: set[str] | None
         import performance_backend
         field = key.split(".", 1)[1]
         st = performance_backend.set_auto_policy(**{field: value})
-        if key == "perf.gaming_low_latency_audio" and st.get("mode") == "gaming":
-            performance_backend._apply_pipewire_quantum("gaming" if value else "balanced")
+        if key == "perf.gaming_low_latency_audio" and st.get("mode") in ("gaming", "performance"):
+            performance_backend._apply_pipewire_quantum(st["mode"] if value else "balanced")
         tweaks.notify_bar_prefs_changed()
         return True, tr("Dynamic performance policy updated", "动态性能策略已实时生效")
     if key == "perf.scx_scheduler":
@@ -425,7 +425,9 @@ def _apply_value_inner(key: str, value, *, prev, installed_pkgs: set[str] | None
             frontend_state.set_value(key, prev)
         return ok, msg
     if key == "remote.sunshine_enabled":
-        ok, msg = tweaks.set_user_service("sunshine.service", bool(value))
+        import live_probe
+        unit = live_probe.resolve_sunshine_unit()
+        ok, msg = tweaks.set_user_service(unit, bool(value))
         if not ok:
             frontend_state.set_value(key, prev)
         return ok, msg
@@ -493,6 +495,16 @@ def _apply_value_inner(key: str, value, *, prev, installed_pkgs: set[str] | None
         ok, msg = tweaks.set_system_service("snapper-timeline.timer", bool(value))
         if not ok:
             frontend_state.set_value(key, prev)
+            return ok, msg
+        if bool(value):
+            ok_clean, msg_clean = tweaks.set_system_service("snapper-cleanup.timer", True)
+            if not ok_clean:
+                frontend_state.set_value(key, prev)
+                return False, msg_clean
+            return True, tr(
+                "snapper-timeline.timer & snapper-cleanup.timer enabled",
+                "已联动启用 snapper-timeline.timer 与 snapper-cleanup.timer",
+            )
         return ok, msg
     if key == "backup.grub_btrfs_sync":
         ok, msg = tweaks.set_system_service("grub-btrfsd.service", bool(value))
@@ -502,7 +514,23 @@ def _apply_value_inner(key: str, value, *, prev, installed_pkgs: set[str] | None
 
     # 13. Virtualization & Local AI
     if key == "vm.libvirt_autostart":
-        ok, msg = tweaks.set_system_service("libvirtd.socket", bool(value))
+        import subprocess
+        import live_probe
+        unit = live_probe.resolve_libvirt_socket()
+        if bool(value) and shutil.which("systemctl"):
+            other = "libvirtd.socket" if unit == "virtqemud.socket" else "virtqemud.socket"
+            try:
+                r_act = subprocess.run(["systemctl", "is-active", other], capture_output=True, text=True, timeout=2)
+                r_en = subprocess.run(["systemctl", "is-enabled", other], capture_output=True, text=True, timeout=2)
+                if r_act.stdout.strip() == "active" or r_en.stdout.strip() in ("enabled", "enabled-runtime"):
+                    frontend_state.set_value(key, prev)
+                    return False, tr(
+                        f"Conflicting {other} is active/enabled; disable {other} before enabling {unit}",
+                        f"检测到互斥的 {other} 已启用或运行，请先禁用 {other} 再启用 {unit}",
+                    )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        ok, msg = tweaks.set_system_service(unit, bool(value))
         if not ok:
             frontend_state.set_value(key, prev)
         return ok, msg

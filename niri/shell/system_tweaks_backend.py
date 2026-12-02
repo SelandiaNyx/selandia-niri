@@ -212,73 +212,226 @@ def set_clip_store_images(enabled: bool) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 # 2. PipeWire Audio & EasyEffects DSP
 # ---------------------------------------------------------------------------
+_PIPEWIRE_ALLOWED_RATES = ("44100", "48000", "88200", "96000", "176400", "192000")
+_PIPEWIRE_ALLOWED_QUANTUMS = ("64", "128", "256", "512", "1024")
+
+
+def _pipewire_quantum_bounds(rate_int: int, quant_int: int) -> tuple[int, int]:
+    """Scale min/max quantum safely with sample rate per ``pipewire.conf(5)``."""
+    scale = max(1, round(rate_int / 48000))
+    min_q = min(quant_int, 64 * scale)
+    max_q = max(quant_int, 2048 * scale)
+    return min_q, max_q
+
+
+def easyeffects_unit_path() -> Path:
+    return _xdg_config() / "systemd/user/easyeffects.service"
+
+
 def apply_pipewire_settings(samplerate: str | None = None, quantum: str | None = None) -> tuple[bool, str]:
-    """Apply live PipeWire clock rate & quantum and persist drop-in conf."""
+    """Apply live PipeWire clock rate & quantum cleanly and persist drop-in confs.
+
+    - Expands ``default.clock.allowed-rates`` to 44.1/48/88.2/96/176.4/192 kHz.
+    - Scales ``min-quantum`` / ``max-quantum`` proportionally for 96/192 kHz.
+    - Writes ``pipewire-pulse.conf.d/90-selandia-pulse.conf`` when quantum < 256
+      and removes it when quantum >= 256.
+    - Only invokes ``pw-metadata`` for explicitly changed parameter(s), keeping
+      ``clock.force-rate 0`` for default 48 kHz dynamic rate switching, and verifies
+      return codes.
+    """
     import frontend_state
-    rate = str(samplerate or frontend_state.get("sound.pw_samplerate", "48000"))
-    quant = str(quantum or frontend_state.get("sound.pw_quantum", "1024"))
-    if rate not in ("44100", "48000", "96000", "192000"):
-        return False, tr("Unsupported sample rate", "不支持的采样率")
-    if quant not in ("64", "128", "256", "512", "1024"):
-        return False, tr("Unsupported quantum buffer", "不支持的缓冲量子")
+    import live_probe
 
     conf_path = _xdg_config() / "pipewire/pipewire.conf.d/90-selandia-audio.conf"
+    existing_conf = (
+        live_probe.parse_pipewire_conf(conf_path.read_text(encoding="utf-8", errors="replace"))
+        if conf_path.is_file() else {}
+    )
+    existing_rate = existing_conf.get("default.clock.rate", (None, None))[0]
+    existing_quant = existing_conf.get("default.clock.quantum", (None, None))[0]
+
+    apply_rate = samplerate is not None
+    apply_quant = quantum is not None
+    if not apply_rate and not apply_quant:
+        apply_rate = True
+        apply_quant = True
+
+    rate = str(samplerate if samplerate is not None else (existing_rate or frontend_state.get("sound.pw_samplerate", "48000")))
+    quant = str(quantum if quantum is not None else (existing_quant or frontend_state.get("sound.pw_quantum", "1024")))
+    if rate not in _PIPEWIRE_ALLOWED_RATES:
+        return False, tr("Unsupported sample rate", "不支持的采样率")
+    if quant not in _PIPEWIRE_ALLOWED_QUANTUMS:
+        return False, tr("Unsupported quantum buffer", "不支持的缓冲量子")
+
+    rate_int = int(rate)
+    quant_int = int(quant)
+    min_quant, max_quant = _pipewire_quantum_bounds(rate_int, quant_int)
+    allowed_rates_str = " ".join(_PIPEWIRE_ALLOWED_RATES)
+
     conf_text = (
         "# Managed by Selandia Control Center\n"
         "context.properties = {\n"
         f"    default.clock.rate          = {rate}\n"
-        "    default.clock.allowed-rates = [ 44100 48000 96000 192000 ]\n"
+        f"    default.clock.allowed-rates = [ {allowed_rates_str} ]\n"
         f"    default.clock.quantum       = {quant}\n"
-        "    default.clock.min-quantum   = 64\n"
-        "    default.clock.max-quantum   = 2048\n"
+        f"    default.clock.min-quantum   = {min_quant}\n"
+        f"    default.clock.max-quantum   = {max_quant}\n"
         "}\n"
     )
     _atomic_write(conf_path, conf_text)
 
+    pulse_conf_path = _xdg_config() / "pipewire/pipewire-pulse.conf.d/90-selandia-pulse.conf"
+    if quant_int < 256:
+        pulse_text = (
+            "# Managed by Selandia Control Center\n"
+            "pulse.properties = {\n"
+            f"    pulse.min.req     = {quant}/{rate}\n"
+            f"    pulse.min.quantum = {quant}/{rate}\n"
+            "}\n"
+        )
+        _atomic_write(pulse_conf_path, pulse_text)
+    else:
+        pulse_conf_path.unlink(missing_ok=True)
+
     if shutil.which("pw-metadata"):
-        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", rate],
-                       capture_output=True, text=True, timeout=3, check=False)
-        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", quant],
-                       capture_output=True, text=True, timeout=3, check=False)
-    return True, f"{int(rate) / 1000:g} kHz · {quant} samples"
+        meta_cmds: list[list[str]] = []
+        if apply_rate:
+            # Keep clock.force-rate at 0 for default 48 kHz so allowed-rates dynamic switching works.
+            force_rate = "0" if rate == "48000" else rate
+            meta_cmds.append(["pw-metadata", "-n", "settings", "0", "clock.force-rate", force_rate])
+        if apply_quant:
+            meta_cmds.append(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", quant])
+        for cmd in meta_cmds:
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
+            except (OSError, subprocess.SubprocessError) as err:
+                return False, tr(
+                    "Saved PipeWire config, but live pw-metadata update failed: ",
+                    "PipeWire 配置已保存，但实时 pw-metadata 更新失败：",
+                ) + str(err)
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip()[:160] or f"exit {res.returncode}"
+                return False, tr(
+                    "Saved PipeWire config, but live pw-metadata update failed: ",
+                    "PipeWire 配置已保存，但实时 pw-metadata 更新失败：",
+                ) + detail
+    return True, f"{rate_int / 1000:g} kHz · {quant} samples"
 
 
-def persist_pipewire_runtime() -> tuple[bool, str]:
-    """Read live PipeWire runtime clock metadata and persist it to 90-selandia-audio.conf."""
+def persist_pipewire_runtime(*, force: bool = False) -> tuple[bool, str]:
+    """Read live PipeWire runtime clock metadata and persist it to 90-selandia-audio.conf.
+
+    Refuses by default to permanently bake transient gaming/performance mode
+    low-latency quantum overrides unless ``force=True``.
+    """
+    if not force:
+        try:
+            import performance_backend
+            perf_st = performance_backend.read_state()
+            if (
+                perf_st.get("mode") in ("gaming", "performance")
+                and bool(perf_st.get("gaming_low_latency_audio", True))
+            ):
+                return False, tr(
+                    "Temporary gaming/performance low-latency quantum override is active; switch back to Balanced mode before persisting PipeWire defaults.",
+                    "当前处于游戏或高性能临时低延迟量子覆盖状态，请切回平衡模式后再持久化 PipeWire 默认参数。",
+                )
+        except Exception:
+            pass
+
     import live_probe
     probed = live_probe.probe_live_values(("sound.pw_samplerate", "sound.pw_quantum"), mirror=True)
     rate = str(probed["sound.pw_samplerate"].value or "48000")
     quant = str(probed["sound.pw_quantum"].value or "1024")
-    if rate not in ("44100", "48000", "96000", "192000"):
+    if rate not in _PIPEWIRE_ALLOWED_RATES:
         rate = "48000"
-    if quant not in ("64", "128", "256", "512", "1024"):
+    if quant not in _PIPEWIRE_ALLOWED_QUANTUMS:
         quant = "1024"
     return apply_pipewire_settings(samplerate=rate, quantum=quant)
 
 
 def set_easyeffects_enabled(enabled: bool) -> tuple[bool, str]:
-    """Start or stop EasyEffects background DSP service cleanly and wait briefly for convergence."""
+    """Enable/disable persistent EasyEffects ``--service-mode`` user systemd service."""
     import time
-    if not shutil.which("easyeffects"):
-        return False, tr("easyeffects is not installed", "未安装 easyeffects")
+
+    uid_str = str(os.getuid())
+    ee_bin = shutil.which("easyeffects")
     if enabled:
-        subprocess.Popen(["easyeffects", "--gapplication-service"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        if not ee_bin:
+            return False, tr("easyeffects is not installed", "未安装 easyeffects")
+        unit_path = easyeffects_unit_path()
+        unit_text = (
+            "# Managed by Selandia Control Center\n"
+            "[Unit]\n"
+            "Description=EasyEffects Audio DSP Service\n"
+            "PartOf=graphical-session.target\n"
+            "After=pipewire.service pipewire-pulse.service wireplumber.service graphical-session.target\n"
+            "Wants=pipewire.service pipewire-pulse.service\n"
+            "\n"
+            "[Service]\n"
+            "Type=simple\n"
+            f"ExecStart={ee_bin} --service-mode\n"
+            f"ExecStop={ee_bin} -q\n"
+            "Restart=on-failure\n"
+            "RestartSec=2\n"
+            "\n"
+            "[Install]\n"
+            "WantedBy=graphical-session.target\n"
+        )
+        if not unit_path.is_file() or unit_path.read_text(encoding="utf-8", errors="replace") != unit_text:
+            _atomic_write(unit_path, unit_text)
+        if shutil.which("systemctl"):
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=6, check=False)
+            res = subprocess.run(
+                ["systemctl", "--user", "enable", "--now", "easyeffects.service"],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip()[:180]
+                return False, detail or tr("Failed to enable easyeffects.service", "启用 easyeffects.service 失败")
+        else:
+            subprocess.Popen(
+                [ee_bin, "--service-mode"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                if shutil.which("pgrep") and subprocess.run(
+                    ["pgrep", "-u", uid_str, "-x", "easyeffects"], capture_output=True, timeout=1
+                ).returncode == 0:
+                    break
+                time.sleep(0.1)
+        return True, tr("EasyEffects DSP service enabled and started", "EasyEffects 后台音频服务已启用并启动")
+
+    if shutil.which("systemctl"):
+        subprocess.run(
+            ["systemctl", "--user", "disable", "--now", "easyeffects.service"],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+    if ee_bin:
+        subprocess.run([ee_bin, "-q"], capture_output=True, text=True, timeout=4, check=False)
+    # Wait gracefully for EasyEffects to flush presets & exit before falling back to user-scoped pkill.
+    still_running = False
+    if shutil.which("pgrep"):
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            if shutil.which("pgrep") and subprocess.run(["pgrep", "-x", "easyeffects"], capture_output=True, timeout=1).returncode == 0:
+        while True:
+            still_running = subprocess.run(
+                ["pgrep", "-u", uid_str, "-x", "easyeffects"], capture_output=True, timeout=1
+            ).returncode == 0
+            if not still_running or time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
-        return True, tr("EasyEffects DSP service started", "EasyEffects 音频处理服务已启动")
-    subprocess.run(["easyeffects", "-q"], capture_output=True, text=True, timeout=4, check=False)
-    subprocess.run(["pkill", "-x", "easyeffects"], capture_output=True, text=True, timeout=3, check=False)
-    deadline = time.monotonic() + 1.5
-    while time.monotonic() < deadline:
-        if not shutil.which("pgrep") or subprocess.run(["pgrep", "-x", "easyeffects"], capture_output=True, timeout=1).returncode != 0:
-            break
-        time.sleep(0.1)
-    return True, tr("EasyEffects DSP service stopped", "EasyEffects 音频处理服务已停止")
+    if still_running and shutil.which("pkill"):
+        subprocess.run(["pkill", "-u", uid_str, "-x", "easyeffects"], capture_output=True, text=True, timeout=3, check=False)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if not shutil.which("pgrep") or subprocess.run(
+                ["pgrep", "-u", uid_str, "-x", "easyeffects"], capture_output=True, timeout=1
+            ).returncode != 0:
+                break
+            time.sleep(0.1)
+    return True, tr("EasyEffects DSP service stopped and disabled", "EasyEffects 后台音频服务已停止并禁用")
 
 
 # ---------------------------------------------------------------------------
@@ -400,22 +553,41 @@ def apply_nm_policy(*, metered: bool | None = None, dns_preset: str | None = Non
     if not uuid:
         return False, tr("No active Ethernet/Wi-Fi connection", "当前没有活动的网络接口")
     args = ["nmcli", "connection", "modify", uuid]
+    v4_only_args = ["nmcli", "connection", "modify", uuid]
     if metered is not None:
         args.extend(["connection.metered", "yes" if metered else "no"])
+        v4_only_args.extend(["connection.metered", "yes" if metered else "no"])
     if dns_preset is not None:
         presets = {
-            "auto": ("", "no"),
-            "cloudflare": ("1.1.1.1 1.0.0.1", "yes"),
-            "alidns": ("223.5.5.5 223.6.6.6", "yes"),
-            "quad9": ("9.9.9.9 149.112.112.112", "yes"),
+            "auto": ("", "no", "", "no"),
+            "cloudflare": (
+                "1.1.1.1 1.0.0.1", "yes",
+                "2606:4700:4700::1111 2606:4700:4700::1001", "yes",
+            ),
+            "alidns": (
+                "223.5.5.5 223.6.6.6", "yes",
+                "2400:3200::1 2400:3200:baba::1", "yes",
+            ),
+            "quad9": (
+                "9.9.9.9 149.112.112.112", "yes",
+                "2620:fe::fe 2620:fe::9", "yes",
+            ),
         }
-        dns_val, ignore_auto = presets.get(dns_preset, ("", "no"))
-        args.extend(["ipv4.dns", dns_val, "ipv4.ignore-auto-dns", ignore_auto])
+        dns4, ignore4, dns6, ignore6 = presets.get(dns_preset, ("", "no", "", "no"))
+        v4_only_args.extend(["ipv4.dns", dns4, "ipv4.ignore-auto-dns", ignore4])
+        args.extend(["ipv4.dns", dns4, "ipv4.ignore-auto-dns", ignore4])
+        if ipv6_mode != "disabled":
+            args.extend(["ipv6.dns", dns6, "ipv6.ignore-auto-dns", ignore6])
     if ipv6_mode is not None:
         method = "disabled" if ipv6_mode == "disabled" else "auto"
         args.extend(["ipv6.method", method])
+        v4_only_args.extend(["ipv6.method", method])
     try:
         res = subprocess.run(args, capture_output=True, text=True, timeout=6)
+        if res.returncode != 0 and dns_preset is not None and args != v4_only_args:
+            err_txt = (res.stderr or res.stdout).lower()
+            if "ipv6" in err_txt:
+                res = subprocess.run(v4_only_args, capture_output=True, text=True, timeout=6)
         if res.returncode != 0:
             return False, (res.stderr or res.stdout).strip()[:180] or tr("nmcli update failed", "网络策略更新失败")
         reapplied = False
@@ -444,6 +616,10 @@ def apply_proxy_settings() -> tuple[bool, str]:
         conf_path.unlink(missing_ok=True)
         if shutil.which("systemctl"):
             subprocess.run(
+                ["systemctl", "--user", "daemon-reload"],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
+            subprocess.run(
                 ["systemctl", "--user", "unset-environment", *proxy_keys],
                 capture_output=True, text=True, timeout=4, check=False,
             )
@@ -459,28 +635,41 @@ def apply_proxy_settings() -> tuple[bool, str]:
             return False, tr("Proxy fields cannot contain newlines or control characters", "代理地址与白名单不允许包含换行或控制字符")
 
     http_url = http_addr if "://" in http_addr else f"http://{http_addr}"
-    socks_url = socks_addr if "://" in socks_addr else f"socks5h://{socks_addr}"
-    pairs = {
+    pairs: dict[str, str] = {
         "http_proxy": http_url,
         "https_proxy": http_url,
         "HTTP_PROXY": http_url,
         "HTTPS_PROXY": http_url,
-        "all_proxy": socks_url,
-        "ALL_PROXY": socks_url,
-        "no_proxy": bypass,
-        "NO_PROXY": bypass,
     }
+    unset_keys: list[str] = []
+    if socks_addr:
+        socks_url = socks_addr if "://" in socks_addr else f"socks5h://{socks_addr}"
+        pairs["all_proxy"] = socks_url
+        pairs["ALL_PROXY"] = socks_url
+    else:
+        unset_keys.extend(["all_proxy", "ALL_PROXY"])
+    if bypass:
+        pairs["no_proxy"] = bypass
+        pairs["NO_PROXY"] = bypass
+    else:
+        unset_keys.extend(["no_proxy", "NO_PROXY"])
     assignments = [f"{k}={v}" for k, v in pairs.items()]
     lines = ["# Managed by Selandia Control Center"] + assignments
     _atomic_write(conf_path, "\n".join(lines) + "\n")
     if shutil.which("systemctl"):
+        if unset_keys:
+            subprocess.run(
+                ["systemctl", "--user", "unset-environment", *unset_keys],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
         subprocess.run(
             ["systemctl", "--user", "set-environment", *assignments],
             capture_output=True, text=True, timeout=4, check=False,
         )
     if shutil.which("dbus-update-activation-environment"):
+        dbus_args = assignments + [f"{k}=" for k in unset_keys]
         subprocess.run(
-            ["dbus-update-activation-environment", *assignments],
+            ["dbus-update-activation-environment", *dbus_args],
             capture_output=True, text=True, timeout=4, check=False,
         )
     return True, tr(f"Session proxy active ({http_url})", f"系统代理已生效（{http_url}）")
@@ -504,7 +693,10 @@ def set_bt_discoverable_timeout(seconds: int) -> tuple[bool, str]:
             GLib.Variant("(ssv)", ("org.bluez.Adapter1", "DiscoverableTimeout", GLib.Variant("u", sec))),
             None, Gio.DBusCallFlags.NONE, 3000, None,
         )
-        return True, tr(f"Adapter discoverable timeout: {sec}s", f"蓝牙可被发现超时已设为 {sec} 秒")
+        return True, tr(
+            f"Adapter discoverable timeout: {sec}s (runtime only; edit /etc/bluetooth/main.conf to persist)",
+            f"蓝牙可被发现超时已设为 {sec} 秒（仅本次运行生效，持久化请编辑 /etc/bluetooth/main.conf）",
+        )
     except Exception as err:
         return False, str(err)
 
@@ -608,6 +800,8 @@ def set_icon_or_cursor_theme(*, icon_theme: str | None = None, cursor_theme: str
         if kde_cfg.is_file():
             _set_ini_section_key(kde_cfg, "Icons", "Theme", icon_theme)
     if cursor_theme:
+        default_cursor_ini = Path.home() / ".icons/default/index.theme"
+        _set_ini_section_key(default_cursor_ini, "Icon Theme", "Inherits", cursor_theme)
         try:
             import config_structured
             import kdl_resolver
@@ -819,6 +1013,19 @@ def set_scx_scheduler(scheduler: str, *, wait_timeout: float = 6.0) -> tuple[boo
         return False, tr("Unsupported sched_ext scheduler", "不支持的 sched_ext 调度器")
     if not shutil.which(scheduler):
         return False, tr(f"{scheduler} not installed (install scx-scheds first)", f"未安装 {scheduler}（请先安装 scx-scheds）")
+
+    # Prevent conflict with scx_loader.service (Linux sched_ext allows only one active BPF scheduler).
+    if shutil.which("systemctl"):
+        try:
+            r_la = subprocess.run(["systemctl", "is-active", "scx_loader.service"], capture_output=True, text=True, timeout=2)
+            r_le = subprocess.run(["systemctl", "is-enabled", "scx_loader.service"], capture_output=True, text=True, timeout=2)
+            if r_la.stdout.strip() == "active" or r_le.stdout.strip() in ("enabled", "enabled-runtime"):
+                return False, tr(
+                    "scx_loader.service is active/enabled and conflicts with scx.service; disable scx_loader.service first",
+                    "检测到 scx_loader.service 已启用或运行，与 scx.service 互斥，请先禁用 scx_loader.service",
+                )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     try:
         scx_path = Path("/etc/default/scx")

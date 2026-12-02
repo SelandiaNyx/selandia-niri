@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import sys
 from i18n import tr
 
 BASE = Path(__file__).resolve().parent.parent
+_XE_PSR_LINE_RE = re.compile(r"^options\s+xe\b.*\benable_psr=0\b")
 
 
 def _read_text(path: str | Path) -> str:
@@ -26,6 +28,65 @@ def _read_text(path: str | Path) -> str:
         return Path(path).read_text(encoding="utf-8", errors="ignore").strip()
     except OSError:
         return ""
+
+
+def _read_int(path: str | Path) -> int | None:
+    raw = _read_text(path)
+    if not raw:
+        return None
+    try:
+        return int(raw.splitlines()[0].strip())
+    except ValueError:
+        return None
+
+
+def _has_active_xe_psr_guard(
+    *,
+    modprobe_dir: Path = Path("/etc/modprobe.d"),
+    cmdline_path: Path = Path("/proc/cmdline"),
+) -> bool:
+    """Match active ``options xe ... enable_psr=0`` ignoring ``#`` comments (or kernel cmdline)."""
+    if modprobe_dir.is_dir():
+        for conf in sorted(modprobe_dir.glob("*.conf")):
+            for raw in _read_text(conf).splitlines():
+                line = raw.split("#", 1)[0].strip()
+                if line and _XE_PSR_LINE_RE.match(line):
+                    return True
+    cmdline = _read_text(cmdline_path)
+    if cmdline and re.search(r"(?:^|\s)xe\.enable_psr=0(?:\s|$)", cmdline):
+        return True
+    return False
+
+
+def _read_zswap_disabled(path: Path = Path("/sys/module/zswap/parameters/enabled")) -> bool | None:
+    raw = _read_text(path)
+    if not raw:
+        return None
+    val = raw.strip().lower()
+    if val in ("n", "0", "false", "off"):
+        return True
+    if val in ("y", "1", "true", "on"):
+        return False
+    return None
+
+
+def _read_zram_sysctls(proc_sys: Path = Path("/proc/sys")) -> dict[str, int | None]:
+    return {
+        "vm.swappiness": _read_int(proc_sys / "vm/swappiness"),
+        "vm.watermark_boost_factor": _read_int(proc_sys / "vm/watermark_boost_factor"),
+        "vm.watermark_scale_factor": _read_int(proc_sys / "vm/watermark_scale_factor"),
+        "vm.page-cluster": _read_int(proc_sys / "vm/page-cluster"),
+    }
+
+
+def _has_btrfs_async_discard(mounts_path: Path = Path("/proc/mounts")) -> bool:
+    """Return True when Btrfs mount(s) exist and all of them carry ``discard=async``."""
+    btrfs_opts: list[set[str]] = []
+    for raw in _read_text(mounts_path).splitlines():
+        parts = raw.split()
+        if len(parts) >= 4 and parts[2] == "btrfs":
+            btrfs_opts.append(set(parts[3].split(",")))
+    return bool(btrfs_opts) and all("discard=async" in opts for opts in btrfs_opts)
 
 
 def _unit_active(unit: str, *, user: bool = False) -> bool:
@@ -118,11 +179,9 @@ def run_audit(*, base: Path | None = None) -> dict:
             g_detail += f" · PL {gpu['gpu_power_cap_w']:.0f}W"
         checks.append(_check(l2, tr("Discrete GPU telemetry", "独立显卡驱动与传感器"), "ok", g_detail))
         if gpu["gpu_driver"] == "xe":
-            modprobe_txt = "\n".join(
-                _read_text(p) for p in sorted(Path("/etc/modprobe.d").glob("*.conf"))
-            ) if Path("/etc/modprobe.d").is_dir() else ""
+            xe_psr_ok = _has_active_xe_psr_guard()
             udev_pm = Path("/etc/udev/rules.d/99-intel-arc-no-runtime-pm.rules").is_file()
-            if "enable_psr=0" in modprobe_txt and udev_pm:
+            if xe_psr_ok and udev_pm:
                 checks.append(_check(l2, tr("Intel Arc xe stability guards", "Arc/xe 显卡稳定性防护"), "ok",
                                      tr("enable_psr=0 & PCIe D0 udev rule active", "已配置 enable_psr=0 与 PCIe 常供电防休眠规则")))
             else:
@@ -179,17 +238,42 @@ def run_audit(*, base: Path | None = None) -> dict:
     # Layer 4: Memory, ZRAM & OOM Protection
     # ------------------------------------------------------------------
     l4 = tr("4. Memory & ZRAM", "4. 内存与防卡死机制")
-    zram_ok = bool(perf_st.get("zram_active"))
-    swap_val = perf_st.get("swappiness")
+    swaps_txt = _read_text("/proc/swaps")
+    zram_ok = ("/dev/zram" in swaps_txt) if swaps_txt else bool(perf_st.get("zram_active"))
+    zswap_disabled = _read_zswap_disabled()
+    zram_sysctls = _read_zram_sysctls()
+    swap_val = zram_sysctls["vm.swappiness"] if zram_sysctls["vm.swappiness"] is not None else perf_st.get("swappiness")
+    boost_val = zram_sysctls["vm.watermark_boost_factor"]
+    scale_val = zram_sysctls["vm.watermark_scale_factor"]
+    cluster_val = zram_sysctls["vm.page-cluster"]
+
+    zram_issues: list[str] = []
+    if not zram_ok:
+        zram_issues.append("zram0 inactive")
+    if zswap_disabled is False:
+        zram_issues.append("zswap=Y")
+    if swap_val is None or swap_val < 100:
+        zram_issues.append(f"vm.swappiness={swap_val}")
+    if boost_val is not None and boost_val != 0:
+        zram_issues.append(f"vm.watermark_boost_factor={boost_val}")
+    if scale_val is not None and scale_val != 125:
+        zram_issues.append(f"vm.watermark_scale_factor={scale_val}")
+    if cluster_val is not None and cluster_val != 0:
+        zram_issues.append(f"vm.page-cluster={cluster_val}")
+
+    zswap_str = "off" if zswap_disabled is True else ("on" if zswap_disabled is False else "n/a")
     zram_detail = (
-        f"zram0 active · vm.swappiness={swap_val}"
-        if zram_ok else f"zram0 inactive · vm.swappiness={swap_val}"
+        f"zram0 {'active' if zram_ok else 'inactive'} · zswap={zswap_str} · "
+        f"swappiness={swap_val}, boost={boost_val}, scale={scale_val}, page-cluster={cluster_val}"
     )
     checks.append(_check(
-        l4, tr("ZRAM & vm.swappiness tuning", "ZRAM 压缩内存与交换倾向"),
-        "ok" if (zram_ok and (swap_val or 0) >= 100) else "warn",
+        l4, tr("ZRAM, zswap & sysctl tuning", "ZRAM 压缩内存、zswap 与内核参数"),
+        "ok" if not zram_issues else "warn",
         zram_detail,
-        "" if zram_ok else tr("Configure zram-generator for fast compressed swap", "建议启用 zram-generator 压缩交换内存"),
+        "" if not zram_issues else tr(
+            "Disable zswap (zswap.enabled=0) and tune ZRAM sysctls per Arch Wiki",
+            "建议禁用 zswap 并按 Arch 规范配置 ZRAM 四项内核参数",
+        ),
     ))
     earlyoom_ok = bool(perf_st.get("earlyoom_active"))
     checks.append(_check(
@@ -209,11 +293,24 @@ def run_audit(*, base: Path | None = None) -> dict:
         f"nvme -> [{nvme_sched}]",
     ))
     fstrim_ok = _unit_enabled("fstrim.timer")
-    checks.append(_check(
-        l5, tr("Periodic SSD TRIM", "固态硬盘定时 TRIM"),
-        "ok" if fstrim_ok else "warn",
-        tr("fstrim.timer enabled", "fstrim.timer 已开启") if fstrim_ok else tr("fstrim.timer disabled", "fstrim.timer 未启用"),
-    ))
+    btrfs_async = _has_btrfs_async_discard()
+    if btrfs_async and not fstrim_ok:
+        trim_status = "ok"
+        trim_detail = tr("Btrfs discard=async active (fstrim.timer not needed)", "Btrfs 异步 TRIM（discard=async）已启用，无需重复开启 fstrim.timer")
+        trim_hint = ""
+    elif fstrim_ok and not btrfs_async:
+        trim_status = "ok"
+        trim_detail = tr("fstrim.timer enabled", "fstrim.timer 已开启")
+        trim_hint = ""
+    elif fstrim_ok and btrfs_async:
+        trim_status = "warn"
+        trim_detail = tr("Both Btrfs discard=async and fstrim.timer are enabled (choose one)", "同时开启了 Btrfs 异步 discard=async 与 fstrim.timer（建议二选一）")
+        trim_hint = tr("Disable fstrim.timer when using Btrfs discard=async", "使用 discard=async 时建议禁用 fstrim.timer")
+    else:
+        trim_status = "warn"
+        trim_detail = tr("Neither fstrim.timer nor Btrfs discard=async detected", "未启用 fstrim.timer 且未检测到 Btrfs 异步 discard=async")
+        trim_hint = ""
+    checks.append(_check(l5, tr("SSD TRIM posture", "固态硬盘 TRIM 策略"), trim_status, trim_detail, trim_hint))
     try:
         st_fs = os.statvfs("/")
         free_pct = round(100.0 * st_fs.f_bavail / max(1, st_fs.f_blocks), 1)
@@ -229,18 +326,56 @@ def run_audit(*, base: Path | None = None) -> dict:
     # Layer 6: Snapshots, Backup, Security & Multi-Kernel
     # ------------------------------------------------------------------
     l6 = tr("6. Backup, Boot & Security", "6. 快照备份、多内核与安全")
-    snapper_ok = _unit_enabled("snapper-timeline.timer") or Path("/etc/snapper/configs/root").is_file()
-    checks.append(_check(
-        l6, tr("Btrfs Snapper snapshots", "Btrfs/Snapper 系统快照"),
-        "ok" if snapper_ok else "warn",
-        tr("Snapper root config / timeline ready", "Snapper 系统快照已配置就绪") if snapper_ok else tr("Snapper not configured", "未检测到 Snapper 快照配置"),
-    ))
-    ufw_ok = _unit_active("ufw.service")
-    checks.append(_check(
-        l6, tr("UFW Firewall protection", "UFW 系统防火墙"),
-        "ok" if ufw_ok else "warn",
-        tr("ufw.service active", "ufw.service 已启用保护") if ufw_ok else tr("ufw.service inactive", "防火墙未启用"),
-    ))
+    snapper_cfg = Path("/etc/snapper/configs/root").is_file()
+    timeline_on = _unit_enabled("snapper-timeline.timer")
+    cleanup_on = _unit_enabled("snapper-cleanup.timer")
+    if timeline_on and cleanup_on:
+        snap_status = "ok"
+        snap_detail = tr("snapper-timeline.timer & snapper-cleanup.timer enabled", "snapper-timeline.timer 与 snapper-cleanup.timer 均已启用")
+        snap_hint = ""
+    elif timeline_on and not cleanup_on:
+        snap_status = "warn"
+        snap_detail = tr("snapper-timeline.timer enabled without snapper-cleanup.timer", "已启用 snapper-timeline.timer 但未启用 snapper-cleanup.timer，快照可能无限堆积")
+        snap_hint = tr("Enable snapper-cleanup.timer alongside snapper-timeline.timer", "建议同时启用 snapper-cleanup.timer 自动清理旧快照")
+    elif snapper_cfg and cleanup_on:
+        snap_status = "ok"
+        snap_detail = tr("Snapper root config & snapper-cleanup.timer ready", "Snapper 根分区配置与自动清理定时器已就绪")
+        snap_hint = ""
+    elif snapper_cfg:
+        snap_status = "warn"
+        snap_detail = tr("Snapper root config found, but timeline/cleanup timers disabled", "检测到 Snapper 根配置，但定时快照与自动清理定时器均未启用")
+        snap_hint = tr("Enable snapper-cleanup.timer alongside snapper-timeline.timer", "建议同时启用 snapper-cleanup.timer 自动清理旧快照")
+    else:
+        snap_status = "warn"
+        snap_detail = tr("Snapper not configured", "未检测到 Snapper 快照配置")
+        snap_hint = ""
+    checks.append(_check(l6, tr("Btrfs Snapper snapshots", "Btrfs/Snapper 系统快照"), snap_status, snap_detail, snap_hint))
+
+    import security_backend
+    ufw_svc = _unit_active("ufw.service")
+    ufw_conf = security_backend.read_ufw_conf_enabled()
+    ufw_real_ok = bool(ufw_svc and ufw_conf is True)
+    docker_active = _unit_active("docker.service")
+    if ufw_svc and ufw_conf is False:
+        ufw_status = "warn"
+        ufw_detail = tr(
+            "ufw.service active (exited) but /etc/ufw/ufw.conf has ENABLED=no — firewall is OFF",
+            "ufw.service 虽为 active 但 /etc/ufw/ufw.conf 中 ENABLED=no，防火墙实际处于关闭状态",
+        )
+        ufw_hint = tr("Enable UFW in Security page or disable ufw.service", "请在安全页启用 UFW，或禁用 ufw.service")
+    elif ufw_real_ok:
+        ufw_status = "ok"
+        ufw_detail = (
+            tr("UFW active (Docker active — check DOCKER-USER rules for published ports)",
+               "UFW 已启用（检测到 Docker 运行，暴露端口请注意 DOCKER-USER 链限制）")
+            if docker_active else tr("UFW active and enabled", "UFW 防火墙已启用保护")
+        )
+        ufw_hint = ""
+    else:
+        ufw_status = "warn"
+        ufw_detail = tr("UFW firewall inactive", "UFW 防火墙未启用")
+        ufw_hint = ""
+    checks.append(_check(l6, tr("UFW Firewall protection", "UFW 系统防火墙"), ufw_status, ufw_detail, ufw_hint))
     boot = Path("/boot")
     kernels = sorted(p.name for p in boot.glob("vmlinuz-*")) if boot.is_dir() else []
     if not kernels and Path("/usr/lib/modules").is_dir():
@@ -255,9 +390,16 @@ def run_audit(*, base: Path | None = None) -> dict:
     # ------------------------------------------------------------------
     # Layer 7: Desktop Services, Audio & Package Hygiene
     # ------------------------------------------------------------------
-    l7 = tr("7. Session & Package Hygiene", "7. 桌面服务与软件整洁度")
-    core_svcs = ("waybar", "notifications", "polkit", "clipboard-text")
-    down_svcs = [s for s in core_svcs if not _unit_active(f"selandia-niri@{s}.service", user=True)]
+    l7 = tr("7. Session, Audio & Hygiene", "7. 桌面服务、音频与软件整洁度")
+    down_svcs: list[str] = []
+    for svc_label, candidates in (
+        ("waybar", ("selandia-niri@waybar.service",)),
+        ("notifications", ("swaync.service", "selandia-niri@notifications.service")),
+        ("polkit", ("selandia-niri@polkit.service",)),
+        ("clipboard-text", ("selandia-niri@clipboard-text.service",)),
+    ):
+        if not any(_unit_active(u, user=True) for u in candidates):
+            down_svcs.append(svc_label)
     if not down_svcs:
         checks.append(_check(l7, tr("Selandia native desktop daemons", "Selandia 原生会话守护"), "ok",
                              tr("All core daemons active (bar, notifications, polkit, clipboard)",
@@ -265,6 +407,32 @@ def run_audit(*, base: Path | None = None) -> dict:
     else:
         checks.append(_check(l7, tr("Selandia native desktop daemons", "Selandia 原生会话守护"), "warn",
                              tr("Not active: ", "未运行服务：") + ", ".join(down_svcs)))
+
+    pw_active = _unit_active("pipewire.service", user=True)
+    wp_active = _unit_active("wireplumber.service", user=True)
+    pulse_active = _unit_active("pipewire-pulse.service", user=True) or _unit_active("pipewire-pulse.socket", user=True)
+    if pw_active and wp_active and pulse_active:
+        checks.append(_check(
+            l7, tr("PipeWire & WirePlumber audio stack", "PipeWire 与 WirePlumber 音频服务栈"), "ok",
+            tr("pipewire.service, wireplumber.service & pipewire-pulse active",
+               "pipewire.service、wireplumber.service 与 pipewire-pulse 运行正常"),
+        ))
+    elif pw_active and wp_active:
+        checks.append(_check(
+            l7, tr("PipeWire & WirePlumber audio stack", "PipeWire 与 WirePlumber 音频服务栈"), "warn",
+            tr("pipewire.service & wireplumber.service active (pipewire-pulse inactive)",
+               "pipewire.service 与 wireplumber.service 运行正常（pipewire-pulse 未激活）"),
+        ))
+    else:
+        down_audio = [
+            u for u, ok_u in (("pipewire.service", pw_active), ("wireplumber.service", wp_active))
+            if not ok_u
+        ]
+        checks.append(_check(
+            l7, tr("PipeWire & WirePlumber audio stack", "PipeWire 与 WirePlumber 音频服务栈"), "warn",
+            tr("Audio service inactive: ", "未运行的音频服务：") + ", ".join(down_audio),
+            tr("Start user pipewire.service and wireplumber.service", "请启动用户级 pipewire.service 与 wireplumber.service"),
+        ))
 
     import software_deps
     dups = software_deps.find_category_duplicates()

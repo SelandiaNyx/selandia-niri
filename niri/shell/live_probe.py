@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import configparser
 from dataclasses import dataclass
+import datetime
 import json
 import os
 from pathlib import Path
@@ -78,15 +79,16 @@ def sysctl_effective(
     key: str,
     *,
     dirs: Iterable[str | Path] | None = None,
-    etc_sysctl_conf: str | Path | None = "/etc/sysctl.conf",
+    etc_sysctl_conf: str | Path | None = None,
 ) -> tuple[str | None, str | None, int | None]:
     """Emulate ``systemd-sysctl(8)`` lexical precedence.
 
     Collects ``*.conf`` across ``/etc/sysctl.d``, ``/run/sysctl.d``,
     ``/usr/local/lib/sysctl.d``, ``/usr/lib/sysctl.d`` (earlier directory wins
-    for identical basenames), sorts by basename, applies in order (last
-    assignment wins), and finally checks ``/etc/sysctl.conf``.
-    Returns ``(value, path, 1-based line)``.
+    for identical basenames), sorts by basename, and applies in order (last
+    assignment wins). Deprecated ``/etc/sysctl.conf`` is NOT read by default
+    (ignored by systemd-sysctl since systemd 207) unless explicitly passed via
+    ``etc_sysctl_conf``. Returns ``(value, path, 1-based line)``.
     """
     norm_target = key.strip().replace("/", ".")
     search_dirs = [Path(d) for d in (_SYSCTL_DEFAULT_DIRS if dirs is None else dirs)]
@@ -157,12 +159,41 @@ def sysctl_config_id_for_path(path: str | None) -> str | None:
     return None
 
 
-def installed_scx_names(bin_dir: str | Path = "/usr/bin") -> list[str]:
-    """Return sorted executable ``scx_*`` scheduler binary names installed on the system."""
+def _scx_layered_configured(scx_default_path: str | Path = "/etc/default/scx") -> bool:
+    """Return True only when a required JSON config or explicit SCX_FLAGS exists for ``scx_layered``."""
+    for candidate in (Path("/etc/scx_layered.json"), Path("/etc/scx/layered.json")):
+        if candidate.is_file():
+            return True
+    p = Path(scx_default_path)
+    if p.is_file():
+        try:
+            parsed = config_structured.scx_parse(p.read_text(encoding="utf-8", errors="replace"))
+            flags = (parsed.get("flags") or "").strip()
+            if parsed.get("scheduler") == "scx_layered" and flags:
+                return True
+            if ".json" in flags or "f:" in flags:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def installed_scx_names(
+    bin_dir: str | Path = "/usr/bin",
+    *,
+    scx_default_path: str | Path = "/etc/default/scx",
+) -> list[str]:
+    """Return sorted executable ``scx_*`` scheduler binary names usable without extra config.
+
+    Excludes ``scx_loader`` (daemon) and ``scx_layered`` (requires a JSON layer config
+    to start) unless layered configuration is explicitly present.
+    """
     root = Path(bin_dir)
     if not root.is_dir():
         return []
     excluded = {"scx_loader"}
+    if not _scx_layered_configured(scx_default_path):
+        excluded.add("scx_layered")
     names: list[str] = []
     try:
         for p in sorted(root.glob("scx_*")):
@@ -253,25 +284,28 @@ def parse_pipewire_conf(text: str) -> dict[str, tuple[str, int]]:
 
 
 def parse_nmcli_connection(text: str) -> dict[str, object]:
-    """Parse 4-line ``nmcli -g connection.metered,ipv4.dns,ipv4.ignore-auto-dns,ipv6.method``."""
+    """Parse 4- or 6-line ``nmcli -g connection.metered,ipv4.dns,ipv4.ignore-auto-dns,ipv6.method[,ipv6.dns,ipv6.ignore-auto-dns]``."""
     lines = (text or "").splitlines()
-    while len(lines) < 4:
+    while len(lines) < 6:
         lines.append("")
     metered_raw = lines[0].strip().lower()
     dns_raw = lines[1].strip()
     ignore_auto = lines[2].strip().lower()
     ipv6_raw = lines[3].strip().lower()
+    dns6_raw = lines[4].strip()
+    ignore6_auto = lines[5].strip().lower()
 
     metered = metered_raw in ("yes", "guess-yes")
-    if ignore_auto != "yes" and not dns_raw:
+    combined_dns = " ".join(part for part in (dns_raw, dns6_raw) if part)
+    if ignore_auto != "yes" and ignore6_auto != "yes" and not combined_dns:
         dns_preset = "auto"
-    elif "1.1.1.1" in dns_raw:
+    elif "1.1.1.1" in dns_raw or "2606:4700:" in dns6_raw:
         dns_preset = "cloudflare"
-    elif "223.5.5.5" in dns_raw:
+    elif "223.5.5.5" in dns_raw or "2400:3200:" in dns6_raw:
         dns_preset = "alidns"
-    elif "9.9.9.9" in dns_raw:
+    elif "9.9.9.9" in dns_raw or "2620:fe::" in dns6_raw:
         dns_preset = "quad9"
-    elif not dns_raw:
+    elif not combined_dns:
         dns_preset = "auto"
     else:
         dns_preset = "custom"
@@ -279,7 +313,9 @@ def parse_nmcli_connection(text: str) -> dict[str, object]:
     return {
         "metered": metered,
         "dns_preset": dns_preset,
-        "dns_raw": dns_raw,
+        "dns_raw": combined_dns,
+        "dns4_raw": dns_raw,
+        "dns6_raw": dns6_raw,
         "ipv6_mode": ipv6_mode,
         "ipv6_raw": ipv6_raw,
     }
@@ -344,16 +380,115 @@ def _parse_swaylock_conf(path: Path) -> tuple[bool | None, bool | None, dict[str
     return lock_blur, show_failed, line_map
 
 
-def _boot_time_epoch() -> float | None:
-    try:
-        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
-            if line.startswith("btime "):
-                parts = line.split()
-                if len(parts) >= 2 and parts[1].isdigit():
-                    return float(int(parts[1]))
-    except OSError:
-        pass
+def _parse_systemd_wall_timestamp(info: dict[str, str]) -> float | None:
+    """Parse wall-clock start timestamp from ``systemctl show`` without monotonic/suspend drift.
+
+    Supports ``ExecMainStartTimestampUSec`` (microseconds since epoch),
+    ``ExecMainStartTimestamp`` with ``--timestamp=unix`` (``@<epoch>``), and
+    human-readable systemd timestamps (e.g. ``Thu 2026-12-03 04:33:48 UTC``).
+    """
+    usec = (info.get("ExecMainStartTimestampUSec") or "").strip()
+    if usec.isdigit() and int(usec) > 0:
+        return int(usec) / 1_000_000.0
+
+    raw = (info.get("ExecMainStartTimestamp") or "").strip()
+    if not raw or raw in ("0", "n/a"):
+        return None
+    if raw.startswith("@"):
+        try:
+            val = float(raw[1:])
+            return val if val > 0 else None
+        except ValueError:
+            return None
+    if raw.isdigit():
+        val = int(raw)
+        if val <= 0:
+            return None
+        return (val / 1_000_000.0) if val > 10_000_000_000 else float(val)
+
+    # Fallback: parse systemd human format like "Thu 2026-12-03 04:33:48 UTC" or "... CST"
+    m = re.search(r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:\s+([A-Za-z0-9_+:-]+))?$", raw)
+    if m:
+        dt_part, tz_part = m.group(1), (m.group(2) or "").upper()
+        try:
+            dt = datetime.datetime.strptime(dt_part, "%Y-%m-%d %H:%M:%S")
+            if tz_part in ("UTC", "GMT", "Z"):
+                return dt.replace(tzinfo=datetime.timezone.utc).timestamp()
+            return dt.timestamp()
+        except ValueError:
+            return None
     return None
+
+
+SUNSHINE_UNITS: tuple[str, ...] = ("app-dev.lizardbyte.app.Sunshine.service", "sunshine.service")
+LIBVIRT_SOCKETS: tuple[str, ...] = ("virtqemud.socket", "libvirtd.socket")
+
+
+def _unit_is_present(info: dict[str, str] | None) -> bool:
+    if not info:
+        return False
+    load = info.get("LoadState", "")
+    if load:
+        return load != "not-found"
+    return bool(info.get("UnitFileState") or info.get("ActiveState") == "active")
+
+
+def _unit_is_active_or_enabled(info: dict[str, str] | None) -> bool:
+    if not info:
+        return False
+    if info.get("ActiveState") == "active":
+        return True
+    return info.get("UnitFileState", "") in ("enabled", "enabled-runtime", "indirect", "alias")
+
+
+def resolve_sunshine_unit(user_units: dict[str, dict[str, str]] | None = None) -> str:
+    """Resolve canonical Sunshine user service (``app-dev.lizardbyte.app.Sunshine.service`` first)."""
+    units = user_units
+    if units is None:
+        units = {}
+        if shutil.which("systemctl"):
+            try:
+                res = subprocess.run(
+                    ["systemctl", "--user", "show", "-p", "Id,LoadState,ActiveState,UnitFileState", "--", *SUNSHINE_UNITS],
+                    capture_output=True, text=True, env=_ENV, timeout=3,
+                )
+                if res.returncode == 0:
+                    units = parse_systemctl_show(res.stdout)
+            except (OSError, subprocess.SubprocessError):
+                units = {}
+    primary, legacy = SUNSHINE_UNITS
+    if _unit_is_present(units.get(primary)):
+        return primary
+    if _unit_is_present(units.get(legacy)):
+        return legacy
+    return primary
+
+
+def resolve_libvirt_socket(sys_units: dict[str, dict[str, str]] | None = None) -> str:
+    """Resolve preferred Libvirt socket (modular ``virtqemud.socket`` unless monolithic ``libvirtd.socket`` is active/only)."""
+    units = sys_units
+    if units is None:
+        units = {}
+        if shutil.which("systemctl"):
+            try:
+                res = subprocess.run(
+                    ["systemctl", "show", "-p", "Id,LoadState,ActiveState,UnitFileState", "--", *LIBVIRT_SOCKETS],
+                    capture_output=True, text=True, env=_ENV, timeout=3,
+                )
+                if res.returncode == 0:
+                    units = parse_systemctl_show(res.stdout)
+            except (OSError, subprocess.SubprocessError):
+                units = {}
+    modular, monolithic = LIBVIRT_SOCKETS
+    if _unit_is_active_or_enabled(units.get(modular)):
+        return modular
+    if _unit_is_active_or_enabled(units.get(monolithic)):
+        return monolithic
+    if _unit_is_present(units.get(modular)):
+        return modular
+    if _unit_is_present(units.get(monolithic)):
+        return monolithic
+    return modular
 
 
 # ---------------------------------------------------------------------------
@@ -366,12 +501,12 @@ _SYSTEM_UNIT_KEYS: dict[str, str] = {
     "storage.fstrim_timer": "fstrim.timer",
     "backup.snapper_timeline": "snapper-timeline.timer",
     "backup.grub_btrfs_sync": "grub-btrfsd.service",
-    "vm.libvirt_autostart": "libvirtd.socket",
+    "vm.libvirt_autostart": "virtqemud.socket",
     "vm.ollama_autostart": "ollama.service",
 }
 
 _USER_UNIT_KEYS: dict[str, str] = {
-    "remote.sunshine_enabled": "sunshine.service",
+    "remote.sunshine_enabled": "app-dev.lizardbyte.app.Sunshine.service",
     "remote.syncthing_enabled": "syncthing.service",
     "capture.clip_store_images": "selandia-niri@clipboard-image.service",
 }
@@ -438,15 +573,18 @@ class _ProbeContext:
 
     def system_units(self) -> dict[str, dict[str, str]]:
         if self._sys_units is None:
-            needed = sorted({
+            needed_set = {
                 _SYSTEM_UNIT_KEYS[k] for k in self.key_set if k in _SYSTEM_UNIT_KEYS
-            })
+            }
+            if "vm.libvirt_autostart" in self.key_set:
+                needed_set.update(LIBVIRT_SOCKETS)
+            needed = sorted(needed_set)
             if not needed or not shutil.which("systemctl"):
                 self._sys_units = {}
             else:
                 res = self._run([
-                    "systemctl", "show",
-                    "-p", "Id,ActiveState,UnitFileState,ExecMainStartTimestampMonotonic",
+                    "systemctl", "show", "--timestamp=unix",
+                    "-p", "Id,LoadState,ActiveState,UnitFileState,ExecMainStartTimestamp,ExecMainStartTimestampUSec",
                     "--", *needed,
                 ], cap=1.5)
                 self._sys_units = parse_systemctl_show(res.stdout) if (res and res.returncode == 0) else {}
@@ -454,15 +592,20 @@ class _ProbeContext:
 
     def user_units(self) -> dict[str, dict[str, str]]:
         if self._user_units is None:
-            needed = sorted({
+            needed_set = {
                 _USER_UNIT_KEYS[k] for k in self.key_set if k in _USER_UNIT_KEYS
-            })
+            }
+            if "remote.sunshine_enabled" in self.key_set:
+                needed_set.update(SUNSHINE_UNITS)
+            if "sound.easyeffects_enabled" in self.key_set:
+                needed_set.add("easyeffects.service")
+            needed = sorted(needed_set)
             if not needed or not shutil.which("systemctl"):
                 self._user_units = {}
             else:
                 res = self._run([
                     "systemctl", "--user", "show",
-                    "-p", "Id,ActiveState,UnitFileState",
+                    "-p", "Id,LoadState,ActiveState,UnitFileState",
                     "--", *needed,
                 ], cap=1.5)
                 self._user_units = parse_systemctl_show(res.stdout) if (res and res.returncode == 0) else {}
@@ -493,7 +636,7 @@ class _ProbeContext:
                         break
             if uuid:
                 res2 = self._run([
-                    "nmcli", "-g", "connection.metered,ipv4.dns,ipv4.ignore-auto-dns,ipv6.method",
+                    "nmcli", "-g", "connection.metered,ipv4.dns,ipv4.ignore-auto-dns,ipv6.method,ipv6.dns,ipv6.ignore-auto-dns",
                     "connection", "show", uuid,
                 ], cap=1.0)
                 if res2 and res2.returncode == 0:
@@ -581,11 +724,9 @@ def _probe_unit(key: str, unit: str, info: dict[str, str] | None, *, scope: str,
     detail = f"ActiveState={info.get('ActiveState', '?')}, UnitFileState={uf or '?'}"
     path_str = str(cfg_path) if cfg_path and cfg_path.is_file() else None
     if key == "perf.earlyoom_enabled" and active and cfg_path and cfg_path.is_file():
-        start_mono_str = info.get("ExecMainStartTimestampMonotonic", "")
-        btime = _boot_time_epoch()
+        started_epoch = _parse_systemd_wall_timestamp(info)
         try:
-            if start_mono_str.isdigit() and int(start_mono_str) > 0 and btime is not None:
-                started_epoch = btime + int(start_mono_str) / 1_000_000.0
+            if started_epoch is not None and started_epoch > 0:
                 if cfg_path.stat().st_mtime > started_epoch + 1.0:
                     sync = SYNC_DRIFT
                     detail = "restart pending (/etc/default/earlyoom modified after service start)"
@@ -969,17 +1110,33 @@ def _probe_one(ctx: _ProbeContext, key: str) -> LiveValue:
                     None, Gio.DBusCallFlags.NONE, 1200, None,
                 )
                 live_val = int(reply.unpack()[0])
-                sync = SYNC_LIVE if (disk_val is None or disk_val == live_val) else SYNC_DRIFT
+                if disk_val is None:
+                    sync = SYNC_RUNTIME
+                    detail = "runtime only (BlueZ D-Bus; not set in /etc/bluetooth/main.conf)"
+                elif disk_val == live_val:
+                    sync = SYNC_LIVE
+                    detail = ""
+                else:
+                    sync = SYNC_DRIFT
+                    detail = f"runtime={live_val}s vs main.conf={disk_val}s (resets on reboot)"
                 return LiveValue(
                     key=key, value=live_val, disk=disk_val, sync=sync,
                     source="BlueZ Adapter1.DiscoverableTimeout", config_id="sys.bluetooth",
-                    path=str(bt_conf) if bt_conf.is_file() else None, line=disk_line,
+                    path=str(bt_conf) if bt_conf.is_file() else None, line=disk_line, detail=detail,
                 )
         except Exception as err:
             return _cached_fallback(key, config_id="sys.bluetooth", source="BlueZ D-Bus", detail=str(err))
         return _cached_fallback(key, config_id="sys.bluetooth", source="BlueZ D-Bus", detail="no adapter")
 
     # 6. Systemd unit keys (system & user)
+    if key == "vm.libvirt_autostart":
+        units = ctx.system_units()
+        unit = resolve_libvirt_socket(units)
+        return _probe_unit(key, unit, units.get(unit), scope="system")
+    if key == "remote.sunshine_enabled":
+        units = ctx.user_units()
+        unit = resolve_sunshine_unit(units)
+        return _probe_unit(key, unit, units.get(unit), scope="user")
     if key in _SYSTEM_UNIT_KEYS:
         unit = _SYSTEM_UNIT_KEYS[key]
         return _probe_unit(key, unit, ctx.system_units().get(unit), scope="system")
@@ -1030,10 +1187,39 @@ def _probe_one(ctx: _ProbeContext, key: str) -> LiveValue:
         )
 
     if key == "sound.easyeffects_enabled":
-        res = ctx._run(["pgrep", "-x", "easyeffects"], cap=0.8)
-        running = bool(res and res.returncode == 0)
-        return LiveValue(key=key, value=running, disk=None, sync=SYNC_LIVE,
-                         source="pgrep -x easyeffects", config_id=None, path=None, line=None)
+        unit_info = ctx.user_units().get("easyeffects.service") or {}
+        unit_active = unit_info.get("ActiveState") == "active"
+        uf = unit_info.get("UnitFileState", "")
+        unit_enabled = uf in ("enabled", "enabled-runtime", "static", "indirect", "alias")
+        uid_str = str(os.getuid())
+        res = ctx._run(["pgrep", "-u", uid_str, "-x", "easyeffects"], cap=0.8)
+        proc_running = bool(res and res.returncode == 0)
+        running = unit_active or proc_running
+        unit_path = _xdg_config() / "systemd/user/easyeffects.service"
+        path_str = str(unit_path) if unit_path.is_file() else None
+        if unit_active and unit_enabled:
+            sync = SYNC_LIVE
+            detail = "easyeffects.service active & enabled"
+        elif not running and not unit_enabled:
+            sync = SYNC_LIVE
+            detail = "stopped"
+        elif proc_running and not unit_active and not unit_enabled:
+            sync = SYNC_RUNTIME
+            detail = "running without persistent easyeffects.service"
+        else:
+            sync = SYNC_DRIFT
+            detail = f"running={running}, unit={unit_info.get('ActiveState', '?')}/{uf or '?'}"
+        return LiveValue(
+            key=key,
+            value=running,
+            disk=unit_enabled,
+            sync=sync,
+            source="easyeffects.service + pgrep -u",
+            config_id=None,
+            path=path_str,
+            line=1 if path_str else None,
+            detail=detail,
+        )
 
     # 9. Desktop & Niri KDL keys
     if key == "desktop.anim_speed":

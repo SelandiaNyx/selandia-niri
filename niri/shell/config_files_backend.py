@@ -309,11 +309,113 @@ def read_config(spec_id: str, *, base: Path | None = None) -> dict:
         }
 
 
+def _strip_spa_comments(text: str) -> str:
+    """Strip ``#`` comments outside double-quoted strings from SPA-JSON text."""
+    out_lines: list[str] = []
+    for line in (text or "").splitlines():
+        in_str = False
+        escaped = False
+        buf: list[str] = []
+        for ch in line:
+            if escaped:
+                buf.append(ch)
+                escaped = False
+                continue
+            if ch == "\\" and in_str:
+                buf.append(ch)
+                escaped = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                buf.append(ch)
+                continue
+            if ch == "#" and not in_str:
+                break
+            buf.append(ch)
+        out_lines.append("".join(buf))
+    return "\n".join(out_lines)
+
+
+def _validate_spa_json(content: str) -> tuple[bool, str]:
+    """Validate PipeWire SPA-JSON syntax (balanced strings/braces/brackets + optional ``pw-config``)."""
+    stack: list[str] = []
+    in_str = False
+    escaped = False
+    in_comment = False
+    matching = {"}": "{", "]": "["}
+    for ch in content:
+        if in_comment:
+            if ch == "\n":
+                in_comment = False
+            continue
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            elif ch == "\n":
+                return False, tr(
+                    "Unterminated string literal in PipeWire SPA-JSON",
+                    "PipeWire 配置文件（SPA-JSON）存在未闭合引号",
+                )
+            continue
+        if ch == "#":
+            in_comment = True
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch in ("{", "["):
+            stack.append(ch)
+        elif ch in ("}", "]"):
+            if not stack or stack[-1] != matching[ch]:
+                return False, tr(
+                    "Unbalanced braces or brackets in PipeWire SPA-JSON",
+                    "PipeWire 配置文件（SPA-JSON）括号未成对闭合",
+                )
+            stack.pop()
+    if in_str:
+        return False, tr(
+            "Unterminated string literal in PipeWire SPA-JSON",
+            "PipeWire 配置文件（SPA-JSON）存在未闭合引号",
+        )
+    if stack:
+        return False, tr(
+            "Unbalanced braces or brackets in PipeWire SPA-JSON",
+            "PipeWire 配置文件（SPA-JSON）括号未成对闭合",
+        )
+
+    stripped = _strip_spa_comments(content).strip()
+    if stripped and shutil.which("pw-config"):
+        with tempfile.TemporaryDirectory(prefix="selandia-pw-val-") as tmp:
+            p = Path(tmp) / "pipewire/pipewire.conf.d/90-selandia-audio.conf"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+            env = dict(os.environ, XDG_CONFIG_HOME=tmp)
+            try:
+                res = subprocess.run(
+                    ["pw-config", "-n", "pipewire.conf", "merge", "context.properties"],
+                    capture_output=True, text=True, env=env, timeout=4,
+                )
+                err_txt = (res.stderr or "").strip()
+                if res.returncode != 0 or "error in config" in err_txt.lower():
+                    short = err_txt.splitlines()[-1][-180:] if err_txt else f"exit {res.returncode}"
+                    return False, tr("PipeWire SPA-JSON syntax error: ", "PipeWire 配置语法错误：") + short
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return True, tr("PipeWire configuration syntax passed", "PipeWire 配置语法校验通过")
+
+
 def validate_content(spec_id: str, content: str, *, base: Path | None = None) -> tuple[bool, str]:
     """Validate edited configuration text BEFORE writing to disk."""
     spec = SPEC_MAP[spec_id]
     if "\x00" in content:
         return False, tr("Binary null bytes are forbidden", "配置文件不能包含空字节")
+
+    if spec_id == "desk.pipewire":
+        return _validate_spa_json(content)
 
     if spec.kind == "json":
         try:
@@ -404,23 +506,42 @@ def _atomic_write_text(path: Path, text: str):
 def _hot_reload_pipewire_conf(path: Path) -> tuple[bool, str]:
     if not shutil.which("pw-metadata"):
         return True, tr("Saved on disk (pw-metadata unavailable)", "已保存到磁盘（未安装 pw-metadata）")
-    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-    rate_m = re.search(r"default\.clock\.rate\s*=\s*(\d+)", text)
-    quant_m = re.search(r"default\.clock\.quantum\s*=\s*(\d+)", text)
+    raw_text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    text = _strip_spa_comments(raw_text)
+    rate_m = re.search(r"\bdefault\.clock\.rate\s*=\s*(\d+)", text)
+    quant_m = re.search(r"\bdefault\.clock\.quantum\s*=\s*(\d+)", text)
     applied: list[str] = []
-    if rate_m:
-        rate = rate_m.group(1)
-        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", rate],
-                       capture_output=True, text=True, timeout=3, check=False)
-        applied.append(f"{int(rate) / 1000:g} kHz")
-    if quant_m:
-        quant = quant_m.group(1)
-        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", quant],
-                       capture_output=True, text=True, timeout=3, check=False)
-        applied.append(f"{quant} samples")
+    errors: list[str] = []
+
+    rate_val = rate_m.group(1) if rate_m else "0"
+    quant_val = quant_m.group(1) if quant_m else "0"
+
+    r_rate = subprocess.run(
+        ["pw-metadata", "-n", "settings", "0", "clock.force-rate", rate_val],
+        capture_output=True, text=True, timeout=3, check=False,
+    )
+    if r_rate.returncode != 0:
+        errors.append((r_rate.stderr or r_rate.stdout).strip()[:120] or f"rate exit {r_rate.returncode}")
+    elif rate_m:
+        applied.append(f"{int(rate_val) / 1000:g} kHz")
+
+    r_quant = subprocess.run(
+        ["pw-metadata", "-n", "settings", "0", "clock.force-quantum", quant_val],
+        capture_output=True, text=True, timeout=3, check=False,
+    )
+    if r_quant.returncode != 0:
+        errors.append((r_quant.stderr or r_quant.stdout).strip()[:120] or f"quantum exit {r_quant.returncode}")
+    elif quant_m:
+        applied.append(f"{quant_val} samples")
+
+    if errors:
+        return False, tr("PipeWire live reload failed: ", "PipeWire 实时热重载失败：") + "; ".join(errors)
     if applied:
         return True, tr("PipeWire applied live: ", "PipeWire 已实时热重载：") + " · ".join(applied)
-    return True, tr("PipeWire configuration saved", "PipeWire 配置已保存")
+    return True, tr(
+        "PipeWire runtime overrides cleared (dynamic defaults restored)",
+        "已清除 PipeWire 运行时强制锁定，恢复动态默认策略",
+    )
 
 
 def _hot_reload_proxy_conf(path: Path) -> tuple[bool, str]:
@@ -437,6 +558,9 @@ def _hot_reload_proxy_conf(path: Path) -> tuple[bool, str]:
                 pairs[k] = v.strip()
     unset_keys = [k for k in proxy_keys if k not in pairs]
     if shutil.which("systemctl"):
+        if not pairs:
+            subprocess.run(["systemctl", "--user", "daemon-reload"],
+                           capture_output=True, text=True, timeout=4, check=False)
         if unset_keys:
             subprocess.run(["systemctl", "--user", "unset-environment", *unset_keys],
                            capture_output=True, text=True, timeout=4, check=False)

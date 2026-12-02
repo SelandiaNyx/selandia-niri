@@ -18,7 +18,7 @@ _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
 _PORT_RE = re.compile(r"^(?:[1-9][0-9]{0,4}(?::[1-9][0-9]{0,4})?)$")
 _ALLOWED_BINARIES = frozenset({
     "systemctl", "hostnamectl", "ufw", "paccache", "pacman", "sysctl", "tailscale",
-    "install", "cp", "udevadm",
+    "install", "udevadm",
 })
 _ALLOWED_SYSCTL_FILES = frozenset({
     "/etc/sysctl.d/99-selandia-tuning.conf",
@@ -74,6 +74,11 @@ def systemctl_system(action: str, unit: str, *, now: bool = False) -> str:
     return run_privileged(cmd)
 
 
+def daemon_reload() -> str:
+    """Reload systemd manager configuration (required after editing generator configs such as ZRAM)."""
+    return run_privileged(["systemctl", "daemon-reload"])
+
+
 def set_sysctl(key: str, value: int) -> str:
     """Apply an allow-listed integer sysctl value live via pkexec."""
     if key not in _ALLOWED_SYSCTL_INT:
@@ -85,21 +90,50 @@ def set_sysctl(key: str, value: int) -> str:
     return run_privileged(["sysctl", "-w", f"{key}={val}"])
 
 
-def apply_sysctl_file(path: str) -> str:
-    """Apply an allow-listed /etc/sysctl.d/*.conf file live to the running kernel."""
-    resolved = os.path.normpath(str(path))
-    if resolved not in _ALLOWED_SYSCTL_FILES:
-        raise ValueError(tr("Disallowed sysctl configuration file", "不允许直接应用该 sysctl 配置文件"))
-    return run_privileged(["sysctl", "-p", resolved])
+def apply_sysctl_file(path: str | None = None) -> str:
+    """Reload sysctl drop-ins via ``sysctl --system`` preserving lexical precedence.
+
+    Accepts optional ``path`` for backward compatibility and allow-list validation.
+    """
+    if path is not None:
+        resolved = os.path.normpath(str(path))
+        if resolved not in _ALLOWED_SYSCTL_FILES:
+            raise ValueError(tr("Disallowed sysctl configuration file", "不允许直接应用该 sysctl 配置文件"))
+    return run_privileged(["sysctl", "--system"])
 
 
 def reload_udev_pci() -> str:
-    """Reload udev rules and re-trigger PCI subsystem devices live without rebooting."""
+    """Reload udev rules and trigger targeted Intel GPU PCI devices (vendor 0x8086) live."""
     run_privileged(["udevadm", "control", "--reload-rules"])
-    return run_privileged(["udevadm", "trigger", "--subsystem-match=pci"])
+    return run_privileged([
+        "udevadm", "trigger",
+        "--action=change",
+        "--subsystem-match=pci",
+        "--attr-match=vendor=0x8086",
+    ])
 
 
 def tailscale_toggle(enable: bool) -> str:
+    if enable:
+        need_svc = True
+        if shutil.which("systemctl"):
+            try:
+                r_act = subprocess.run(
+                    ["systemctl", "is-active", "tailscaled.service"],
+                    capture_output=True, text=True, env=ENV, timeout=3,
+                )
+                r_en = subprocess.run(
+                    ["systemctl", "is-enabled", "tailscaled.service"],
+                    capture_output=True, text=True, env=ENV, timeout=3,
+                )
+                need_svc = not (
+                    r_act.stdout.strip() == "active"
+                    and r_en.stdout.strip() in ("enabled", "enabled-runtime")
+                )
+            except (OSError, subprocess.SubprocessError):
+                need_svc = True
+        if need_svc:
+            systemctl_system("enable", "tailscaled.service", now=True)
     return run_privileged(["tailscale", "up" if enable else "down"], timeout=20)
 
 
@@ -138,15 +172,21 @@ def ufw_command(args: list[str]) -> str:
 
 def clean_pacman_cache() -> str:
     if shutil.which("paccache"):
-        return run_privileged(["paccache", "-rk2"], timeout=60)
-    return run_privileged(["pacman", "-Sc", "--noconfirm"], timeout=60)
+        out_keep = run_privileged(["paccache", "-rk2"], timeout=60)
+        out_uninstalled = run_privileged(["paccache", "-ruk0"], timeout=60)
+        return "\n".join(part for part in (out_keep, out_uninstalled) if part)
+    raise RuntimeError(tr(
+        "pacman-contrib (paccache) is not installed; install it first to safely retain 2 rollback versions instead of clearing all cached packages",
+        "未安装 pacman-contrib（paccache）；请先安装该软件包以安全保留最近 2 版回滚缓存，避免误删全部旧包",
+    ))
 
 
 def write_system_config(target_path: str, content: str) -> str:
     """Safely write an allow-listed /etc tuning file via a single pkexec ``install`` call.
 
-    User-space backups are already recorded by ``config_files_backend._create_backup()``
-    so no second privileged ``cp`` prompt is incurred.
+    Preserves the existing destination permission mode (falling back to ``0644`` for
+    newly created files). User-space backups are already recorded by
+    ``config_files_backend._create_backup()`` so no second privileged prompt is incurred.
     """
     import tempfile
 
@@ -156,14 +196,22 @@ def write_system_config(target_path: str, content: str) -> str:
     if "\x00" in content:
         raise ValueError(tr("Binary data is not allowed in config files", "配置文件禁止包含二进制空字节"))
 
+    try:
+        target_mode = os.stat(resolved).st_mode & 0o777
+        if target_mode == 0:
+            target_mode = 0o644
+    except OSError:
+        target_mode = 0o644
+    mode_arg = f"{target_mode:04o}"
+
     fd, tmp_name = tempfile.mkstemp(prefix="selandia-syscfg-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            os.fchmod(fh.fileno(), 0o644)
+            os.fchmod(fh.fileno(), 0o600)
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        return run_privileged(["install", "-D", "-m", "0644", "--", tmp_name, resolved], timeout=25)
+        return run_privileged(["install", "-D", "-m", mode_arg, "--", tmp_name, resolved], timeout=25)
     finally:
         try:
             os.unlink(tmp_name)
