@@ -46,6 +46,38 @@ class NetworkAndStorageParserTests(unittest.TestCase):
         fields = network_backend._split_terse(r"yes:My\:Home\:WiFi:82:WPA2:AA\:BB\:CC\:DD:5180 MHz", 6)
         self.assertEqual(fields, ["yes", "My:Home:WiFi", "82", "WPA2", "AA:BB:CC:DD", "5180 MHz"])
 
+    def test_wifi_and_hotspot_never_pass_secrets_on_cmdline(self):
+        secret = "SuperSecretWiFiPass!99"
+        calls: list[list[str]] = []
+        seen_file_content: list[str] = []
+
+        def fake_run(argv, **_kw):
+            calls.append(list(argv))
+            if "passwd-file" in argv:
+                p = Path(argv[argv.index("passwd-file") + 1])
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+                seen_file_content.append(p.read_text(encoding="utf-8"))
+            if argv[:3] == ["-t", "-f", "UUID,NAME,TYPE"]:
+                return "1111-2222:HomeNet:802-11-wireless\n"
+            if argv[:3] == ["-t", "-f", "SSID,SECURITY"]:
+                return "HomeNet:WPA2\n"
+            if argv[:3] == ["-s", "-g", "802-11-wireless-security.psk"]:
+                return "AutoGenPass88\n"
+            return ""
+
+        with patch.object(network_backend, "_run", side_effect=fake_run):
+            network_backend.connect_wifi("HomeNet", secret)
+            info_auto = network_backend.toggle_hotspot(True, ssid="MyAP")
+            info_custom = network_backend.toggle_hotspot(True, ssid="MyAP", password=secret)
+
+        # Secret MUST never appear in any nmcli argv (prevents /proc/cmdline exposure)
+        for argv in calls:
+            self.assertNotIn(secret, argv, f"Password leaked in nmcli argv: {argv}")
+        self.assertEqual(len(seen_file_content), 2)
+        self.assertTrue(all(f"802-11-wireless-security.psk:{secret}\n" == c for c in seen_file_content))
+        self.assertEqual(info_auto, {"active": True, "ssid": "MyAP", "password": "AutoGenPass88"})
+        self.assertEqual(info_custom, {"active": True, "ssid": "MyAP", "password": secret})
+
     def test_storage_pci_parser_handles_lspci_mm(self):
         sample = '00:02.0 "VGA compatible controller" "Intel Corporation" "Arrow Lake-S" -r06 "ASUSTeK" "Device 1234"\n'
         with patch.object(storage_backend, "_capture", return_value=sample):
@@ -65,6 +97,15 @@ class NightLightAndProcessSafetyTests(unittest.TestCase):
         clamped = night_light.validate({"enabled": False, "kelvin": 99999, "start_hour": 99})
         self.assertEqual(clamped["kelvin"], 6500)
         self.assertEqual(clamped["start_hour"], 23)
+
+    def test_night_light_passes_schedule_hours_to_wlsunset(self):
+        with patch.object(night_light, "detect_backend", return_value="wlsunset"), \
+             patch.object(night_light, "_stop_gamma"), \
+             patch.object(night_light.subprocess, "Popen") as popen:
+            ok, _msg = night_light.apply_gamma({"enabled": True, "kelvin": 4200, "schedule": True, "start_hour": 21, "end_hour": 7})
+        self.assertTrue(ok)
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv, ["wlsunset", "-T", "6500", "-t", "4200", "-S", "07:00", "-s", "21:00"])
 
     def test_process_signal_blocks_protected_pids(self):
         for bad_pid in (0, 1, os.getpid()):
@@ -98,6 +139,24 @@ class SecurityAndJournalTests(unittest.TestCase):
         self.assertIn("niri.service", report)
         self.assertIn("[ERR]", report)
         self.assertIn("Sample error", report)
+
+    def test_read_account_state_scopes_polkit_check_to_user_agent(self):
+        invoked: list[list[str]] = []
+
+        def fake_run(argv, **_kw):
+            invoked.append(list(argv))
+            res = MagicMock()
+            res.returncode = 1
+            return res
+
+        with patch.object(security_backend.shutil, "which", return_value="/usr/bin/fake"), \
+             patch.object(security_backend.subprocess, "run", side_effect=fake_run):
+            st = security_backend.read_account_state()
+        self.assertFalse(st["polkit_running"])
+        # Must check selandia-niri@polkit.service or user-scoped pgrep -u <uid>, never broad `pgrep -f polkit`.
+        self.assertNotIn(["pgrep", "-f", "polkit"], invoked)
+        self.assertTrue(any(cmd[:3] == ["systemctl", "--user", "is-active"] for cmd in invoked))
+        self.assertTrue(any(cmd[:2] == ["pgrep", "-u"] for cmd in invoked))
 
 
 class CalendarLunarAndMarkdownTests(unittest.TestCase):

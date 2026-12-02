@@ -8,4 +8,4 @@ Wants=selandia-niri@wallpaper.service selandia-niri@idle.service
 Wants=selandia-niri@sleep-lock.service
 Wants=selandia-niri@clipboard-text.service selandia-niri@clipboard-image.service
 Wants=selandia-niri@polkit.service
-# Fcitx5 / nm-applet / blueman-applet 由 Niri 的 XDG autostart 启动。
+# Fcitx5 由 Niri 的 XDG autostart 启动；Polkit / 蓝牙 / 网络均由原生控制中心与服务接管。

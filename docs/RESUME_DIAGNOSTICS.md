@@ -11,7 +11,7 @@
 先保存工作。在桌面终端进入项目并启动只读记录器，保持此终端运行：
 
 ```bash
-cd "/home/SelandiaNyx/Selandia's Niri"
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 timeout --kill-after=2s 3600s python3 -B tools/resume_probe.py record --output .validation/resume-actual
 ```
 

@@ -1,4 +1,4 @@
-"""Native Security & Accounts page: UFW firewall rules, user profile & hostname."""
+"""Security, UFW Firewall, Microphone Kill-Switch & Account Settings."""
 from __future__ import annotations
 
 import gi
@@ -10,7 +10,6 @@ from control_widgets import (
     data_row,
     grid_add,
     inline_confirm_bar,
-    nyx_guide_banner,
     pack,
     setting_row,
     status_badge,
@@ -18,36 +17,56 @@ from control_widgets import (
     wrap_label,
 )
 from i18n import tr
+from omni_ui import (
+    DependencyStrip,
+    SubtabBar,
+    bento_card,
+    omni_combo,
+    omni_switch,
+)
 import security_backend as backend
 
 
 class SecurityPage(Gtk.Box):
+    SUBTABS = (
+        ("firewall", "UFW Firewall", "UFW 防火墙与端口"),
+        ("privacy", "Microphone Privacy", "麦克风隐私开关"),
+        ("identity", "Account & Keyring", "账户与密钥环"),
+    )
+
     def __init__(self, panel):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.panel = panel
         self.busy = False
         self._guard = False
+        wide = getattr(panel, "panel_width", 1200) >= 1020
 
-        pack(self, nyx_guide_banner(
-            "security",
-            tr("Manage UFW firewall status & port rules, inspect user privileges, rename hostname, and check Polkit & Keyring.",
-               "直接管理 UFW 防火墙开关与端口规则、查看当前账户权限组、修改主机名并检查 Polkit 与密钥环状态。"),
-            skin="obsidian",
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
+        self.subtabs = SubtabBar(self.SUBTABS, lambda k: self.stack.set_visible_child_name(k))
+        pack(self, self.subtabs)
 
         self.notice = pack(self, wrap_label("", "hint"))
         self.notice.set_no_show_all(True)
         self.confirm_slot = pack(self, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         self.confirm_slot.set_no_show_all(True)
 
-        wide = getattr(panel, "panel_width", 1200) >= 1020
-        grid = pack(self, card_grid(wide, 12))
+        self.stack = Gtk.Stack()
+        self.stack.set_hhomogeneous(False)
+        self.stack.set_vhomogeneous(False)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(120)
 
-        # Left: UFW Firewall
-        fw_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        fhdr = pack(fw_card, Gtk.Box(spacing=8))
-        pack(fhdr, wrap_label(tr("UFW FIREWALL", "UFW 防火墙"), "section-title"), True)
-        self.fw_badge = pack(fhdr, status_badge(tr("Checking…", "检测中…"), "info"))
+        self.stack.add_named(self._build_firewall(), "firewall")
+        self.stack.add_named(self._build_privacy(wide), "privacy")
+        self.stack.add_named(self._build_identity(wide), "identity")
+        pack(self, self.stack, True)
+
+    def _build_firewall(self) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.fw_badge = status_badge(tr("Checking…", "检测中…"), "info")
+        fw_card = bento_card(tr("UFW FIREWALL", "UFW 防火墙"),
+                             tr("Toggle firewall, inspect default policy & allow/deny ports", "实时开关防火墙、放行或封禁端口（Polkit 授权）"),
+                             icon_name="security-high-symbolic", live=True, header_extra=self.fw_badge)
 
         self.fw_switch = Gtk.Switch()
         self.fw_switch.connect("state-set", self._on_fw_toggle)
@@ -62,7 +81,6 @@ class SecurityPage(Gtk.Box):
         pack(auth_row, self.unlock_btn, True)
         pack(auth_row, ref_btn)
 
-        # Add rule row
         add_row = pack(fw_card, Gtk.Box(spacing=6))
         self.rule_action = Gtk.ComboBoxText()
         self.rule_action.append("allow", tr("Allow", "放行"))
@@ -78,24 +96,42 @@ class SecurityPage(Gtk.Box):
 
         self.fw_policy_label = pack(fw_card, wrap_label("", "hint"))
         self.rules_box = pack(fw_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
-        grid_add(grid, fw_card)
+        pack(page, fw_card)
+        return page
 
-        # Right: Account, Hostname & Credentials
-        acc_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(acc_card, wrap_label(tr("ACCOUNT & IDENTITY", "账户与主机安全"), "section-title"))
+    def _build_privacy(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        kill = bento_card(tr("HARDWARE PRIVACY KILL SWITCH", "麦克风硬件隐私总开关"),
+                          tr("Immediately mute default PipeWire audio input globally via WirePlumber",
+                             "通过 WirePlumber 立即全局静音麦克风采集"),
+                          icon_name="microphone-sensitivity-muted-symbolic", live=True, requires=("wireplumber",))
+        pack(kill, omni_switch(self.panel, "security.kill_mic", tr("Block microphone globally", "全局静音麦克风采集"))[0])
+        pack(page, kill)
+        return page
+
+    def _build_identity(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        acc_card = bento_card(tr("ACCOUNT, GROUPS & HOSTNAME", "当前账户、权限组与主机名"),
+                              icon_name="avatar-default-symbolic", live=True)
         self.account_box = pack(acc_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
-
         host_row = pack(acc_card, Gtk.Box(spacing=8))
         self.host_entry = pack(host_row, Gtk.Entry(), True)
         self.host_entry.set_placeholder_text(tr("Hostname", "主机名"))
         host_btn = style(Gtk.Button(label=tr("Rename host", "修改主机名")), "small-button")
         host_btn.connect("clicked", lambda _: self._rename_host())
         pack(host_row, host_btn)
-
         pw_btn = style(Gtk.Button(label=tr("Change account password…", "修改当前账户密码…")), "small-button")
         pw_btn.connect("clicked", lambda _: self.panel.launch_external([self.panel.desktop_script(), "password"]))
         pack(acc_card, pw_btn)
-        grid_add(grid, acc_card)
+        pack(page, acc_card)
+        return page
+
+    def select_subtab(self, key: str | None):
+        if key:
+            self.subtabs.select(key, notify=True)
+
+    def cycle_subtab(self, delta: int):
+        self.subtabs.cycle(delta)
 
     def _set_notice(self, message: str):
         self.notice.set_text(message)

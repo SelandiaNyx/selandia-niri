@@ -30,6 +30,7 @@ class QuickControlsPage:
         def read():
             import concurrent.futures
             import brightness
+            import network_backend
             queries = {
                 "wifi": ["nmcli", "radio", "wifi"],
                 "dnd": ["swaync-client", "--skip-wait", "-D"],
@@ -46,6 +47,7 @@ class QuickControlsPage:
                 if getattr(self, "quick_sampler", None) is not None:
                     tasks["quick_metrics"] = executor.submit(self.quick_sampler.sample)
                 results = {key: value.result() for key, value in tasks.items()}
+            results["airplane"] = network_backend.read_airplane_mode(wifi_state=results.get("wifi"))
             active = re.search(r"^\s*\*\s*(power-saver|balanced|performance):", results.get("profiles") or "", re.MULTILINE)
             results["profile"] = active.group(1) if active else None
             return results
@@ -79,8 +81,10 @@ class QuickControlsPage:
     def set_tile(self, key, available, active, state):
         tile, text = self.tiles[key]
         self.updating_tiles = True
-        tile.set_active(active and available)
-        self.updating_tiles = False
+        try:
+            tile.set_active(active and available)
+        finally:
+            self.updating_tiles = False
         tile.set_sensitive(available)
         text.set_text(state)
         tile.set_tooltip_text(state)
@@ -101,6 +105,16 @@ class QuickControlsPage:
         hottest = max(temperatures, key=lambda item: item["celsius"]) if temperatures else None
         labels["cpu"].set_text(f"{cpu:.0f}%" if cpu is not None else "—")
         labels["memory"].set_text(f"{memory:.0f}%" if memory is not None else "—")
+        if "gpu" in labels:
+            gpus = data.get("gpus") or []
+            measured = [g for g in gpus if g.get("percent") is not None]
+            gpu = max(measured, key=lambda g: g["percent"]) if measured else (gpus[0] if gpus else None)
+            if gpu and gpu.get("percent") is not None:
+                labels["gpu"].set_text(f"{gpu['percent']:.0f}%")
+            elif gpu and gpu.get("temperature") is not None:
+                labels["gpu"].set_text(f"{gpu['temperature']:.0f}°C")
+            else:
+                labels["gpu"].set_text("—")
         labels["network"].set_text(f"↓{format_rate(down)} ↑{format_rate(up)}"
                                    if down is not None or up is not None else "—")
         labels["temp"].set_text(f"{hottest['celsius']:.0f}°C" if hottest else "—")
@@ -113,6 +127,18 @@ class QuickControlsPage:
         wifi = state["wifi"]
         self.set_tile("wifi", wifi in ("enabled", "disabled"), wifi == "enabled",
                       {"enabled": tr_legacy("Enabled · 已开启"), "disabled": tr_legacy("Off · 已关闭")}.get(wifi, tr_legacy("Unavailable · 不可用")))
+        airplane_tile = getattr(self, "airplane_tile", None)
+        if airplane_tile is not None and "airplane" in state:
+            air_toggle, air_lbl, air_group = airplane_tile
+            air_on = bool(state.get("airplane"))
+            self.updating_tiles = True
+            try:
+                air_toggle.set_active(air_on)
+            finally:
+                self.updating_tiles = False
+            air_lbl.set_text(tr("Radios Off", "射频已关") if air_on else tr("Off", "已关闭"))
+            air_ctx = air_group.get_style_context()
+            (air_ctx.add_class if air_on else air_ctx.remove_class)("active")
         bluetooth = state["bluetooth"] or {}
         bt_available = bool(bluetooth.get("path"))
         bt_on = bluetooth.get("powered", False)
@@ -121,7 +147,7 @@ class QuickControlsPage:
         self.tiles["bluetooth"][0].set_tooltip_text(str(bluetooth.get("name", tr_legacy("No Bluetooth controller · 未检测到蓝牙控制器"))))
         dnd = (state["dnd"] or "").lower()
         self.set_tile("dnd", dnd in ("true", "false"), dnd == "true",
-                      {"true": tr_legacy("Quiet · 已静音"), "false": tr_legacy("All notifications · 接收通知")}.get(dnd, tr_legacy("Unavailable · 不可用")))
+                      {"true": tr("Silenced", "已勿扰"), "false": tr("All notifications", "接收通知")}.get(dnd, tr("Unavailable", "不可用")))
         count = state["notifications"]
         self.notification_button.set_tooltip_text(tr(f"Notifications {count}", f"通知 {count}") if count and count.isdigit() else tr("Notifications", "通知"))
         self.notification_button.get_child().get_children()[-1].set_text(
@@ -248,7 +274,12 @@ class QuickControlsPage:
         self.work(lambda: brightness.set_percent(identifier, value), done, failed, commit=True)
 
     def toggle_wifi(self):
-        self.action(["nmcli", "radio", "wifi", "off" if self.state.get("wifi") == "enabled" else "on"])
+        enable = self.state.get("wifi") != "enabled"
+        if enable:
+            import network_backend
+            self.action(lambda: network_backend.set_wifi_radio(True))
+        else:
+            self.action(["nmcli", "radio", "wifi", "off"])
 
     def toggle_bluetooth(self):
         adapter = self.state.get("bluetooth") or {}

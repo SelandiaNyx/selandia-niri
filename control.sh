@@ -27,7 +27,7 @@ tr() { if [[ "$controller_language" == zh_CN ]]; then printf '%s' "$2"; else pri
 usage() {
     if [[ "$controller_language" == zh_CN ]]; then
         cat <<'HELP'
-Selandia Glass · 桌面控制脚本
+Selandia Niri · 桌面控制脚本
 用法: ./control.sh [install|update|repair|uninstall|status|check|export] [选项]
 无参数时，在终端显示交互菜单。
 
@@ -52,7 +52,7 @@ export      在 dist/ 导出适合分享的配置包，清除本机屏幕与个�
 HELP
     else
         cat <<'HELP'
-Selandia Glass · Desktop controller
+Selandia Niri · Desktop controller
 Usage: ./control.sh [install|update|repair|uninstall|status|check|export] [OPTIONS]
 No arguments: show an interactive menu in a terminal.
 
@@ -81,7 +81,7 @@ HELP
 choose_action() {
     local choice
     while true; do
-        printf '\n%s\n' "$(tr 'Selandia Glass · Desktop management' 'Selandia Glass · 桌面管理')" \
+        printf '\n%s\n' "$(tr 'Selandia Niri · Desktop management' 'Selandia Niri · 桌面管理')" \
             "$(tr '  1) Install' '  1) 安装')" \
             "$(tr '  2) Update' '  2) 更新')" \
             "$(tr '  3) Repair' '  3) 修复')" \
@@ -214,7 +214,7 @@ if ! "$skip_packages"; then
         [[ -f "$root/packages.txt" ]] || fail "$(tr 'packages.txt is missing' '缺少依赖清单 packages.txt。')"
         declare -A seen=()
         while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
-            if [[ "$raw_line" =~ ^\#[[:space:]]required[[:space:]]aur[[:space:]]([a-zA-Z0-9@._+-]+)[[:space:]] ]]; then
+            if [[ "$raw_line" =~ ^\#[[:space:]]required[[:space:]]aur[[:space:]]([a-zA-Z0-9@._+-]+)([[:space:]]|$) ]]; then
                 required_package=${BASH_REMATCH[1]}
                 pacman -Q "$required_package" >/dev/null 2>&1 || required_aur_missing+=("$required_package")
                 continue

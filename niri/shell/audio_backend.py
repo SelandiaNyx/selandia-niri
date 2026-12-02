@@ -260,10 +260,15 @@ def set_default(kind, name):
     return _run(f"set-default-{_kind(kind)}", _name(name))
 
 
-def set_volume(kind, name, percent):
+def set_volume(kind, name, percent, *, max_percent=100):
+    if isinstance(percent, bool) or isinstance(max_percent, bool):
+        raise ValueError(tr("Invalid volume", "音量无效"))
+    limit = float(max_percent)
+    if not math.isfinite(limit) or not 100 <= limit <= 150:
+        raise ValueError(tr("Volume limit must be 100–150%", "音量上限范围为 100–150%"))
     value = float(percent)
-    if not math.isfinite(value) or not 0 <= value <= 100:
-        raise ValueError(tr("Volume must be 0–100%", "音量范围为 0–100%"))
+    if not math.isfinite(value) or not 0 <= value <= limit:
+        raise ValueError(tr(f"Volume must be 0–{limit:.0f}%", f"音量范围为 0–{limit:.0f}%"))
     return _run(f"set-{_kind(kind)}-volume", _name(name), f"{value:.0f}%")
 
 

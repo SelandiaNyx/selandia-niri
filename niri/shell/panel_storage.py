@@ -1,5 +1,7 @@
-"""Native Storage & Devices page: disks, mount/eject, USB/PCI inventory & printers."""
+"""Storage and peripherals page: disks/mounts, TRIM, SMART/firmware, USB, PCI, and CUPS printers."""
 from __future__ import annotations
+
+import shutil
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -10,7 +12,6 @@ from control_widgets import (
     data_row,
     grid_add,
     icon,
-    nyx_guide_banner,
     pack,
     status_badge,
     style,
@@ -18,52 +19,120 @@ from control_widgets import (
 )
 from i18n import tr
 from metrics import format_bytes
+from omni_ui import (
+    DependencyStrip,
+    SubtabBar,
+    bento_card,
+    omni_action_grid,
+    omni_combo,
+    omni_slider,
+    omni_switch,
+    run_terminal_command,
+)
 import storage_backend as backend
 
 
 class StoragePage(Gtk.Box):
+    SUBTABS = (
+        ("disks", "Disks & Mounts", "磁盘与挂载"),
+        ("health", "SMART & TRIM", "健康检查与 TRIM"),
+        ("peripherals", "USB, PCI & Printers", "USB、PCI 与打印机"),
+    )
+
     def __init__(self, panel):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.panel = panel
         self.busy = False
+        wide = getattr(panel, "panel_width", 1200) >= 1020
 
-        pack(self, nyx_guide_banner(
-            "storage",
-            tr("Inspect every NVMe/SATA/USB drive, mount or safely eject partitions, and browse USB/PCI peripherals.",
-               "直接查看所有硬盘与分区容量、一键挂载或安全弹出移动存储，并浏览本机 USB / PCI 外设清单。"),
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
+        self.subtabs = SubtabBar(self.SUBTABS, lambda k: self.stack.set_visible_child_name(k))
+        pack(self, self.subtabs)
 
         top = pack(self, Gtk.Box(spacing=8))
         self.notice = pack(top, wrap_label("", "hint"), True)
-        refresh_btn = style(Gtk.Button(label=tr("Refresh devices", "刷新设备")), "small-button")
+        refresh_btn = style(Gtk.Button(label=tr("Refresh devices", "刷新全部设备")), "small-button")
         refresh_btn.connect("clicked", lambda _: self.refresh())
         pack(top, refresh_btn)
 
-        # Disks card (full width)
-        disks_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(disks_card, wrap_label(tr("DISKS & PARTITIONS", "磁盘与分区挂载"), "section-title"))
+        self.stack = Gtk.Stack()
+        self.stack.set_hhomogeneous(False)
+        self.stack.set_vhomogeneous(False)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(120)
+
+        self.stack.add_named(self._build_disks(), "disks")
+        self.stack.add_named(self._build_health(wide), "health")
+        self.stack.add_named(self._build_peripherals(wide), "peripherals")
+        pack(self, self.stack, True)
+
+    def _build_disks(self) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        extra_btn = None
+        if shutil.which("gnome-disks"):
+            extra_btn = style(Gtk.Button(label=tr("GNOME Disks…", "打开磁盘工具…")), "small-button")
+            extra_btn.connect("clicked", lambda _: self.panel.launch_external(["gnome-disks"]))
+        disks_card = bento_card(tr("DISKS & PARTITIONS", "磁盘与分区挂载"),
+                                tr("Mount, unmount, or safely eject local and removable partitions via udisks2",
+                                   "通过 udisks2 挂载、卸载或安全弹出本地与移动存储分区"),
+                                icon_name="drive-harddisk-symbolic", live=True, header_extra=extra_btn)
         self.disks_box = pack(disks_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
-        pack(self, disks_card)
+        pack(page, disks_card)
+        return page
 
-        wide = getattr(panel, "panel_width", 1200) >= 1020
-        grid = pack(self, card_grid(wide, 12))
+    def _build_health(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        grid = pack(page, card_grid(wide, 12))
 
-        usb_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        pack(usb_card, wrap_label(tr("USB PERIPHERALS", "USB 外设"), "section-title"))
+        opt = bento_card(tr("SSD TRIM TIMER", "固态硬盘定时 TRIM"),
+                         tr("Controls systemd fstrim.timer via Polkit for weekly discard on SSD/NVMe filesystems",
+                            "通过 Polkit 控制 systemd 的 fstrim.timer，每周自动对 SSD 与 NVMe 执行 TRIM"),
+                         icon_name="drive-harddisk-symbolic", live=True)
+        pack(opt, omni_switch(self.panel, "storage.fstrim_timer", tr("Weekly SSD TRIM (fstrim.timer)", "启用每周自动 TRIM（fstrim.timer）"))[0])
+        grid_add(grid, opt)
+
+        smart = bento_card(tr("S.M.A.R.T. & LVFS FIRMWARE", "硬盘 S.M.A.R.T. 与固件更新"),
+                           tr("Open GNOME Disks for SMART diagnostics/benchmarks or check firmware updates with fwupdmgr",
+                              "使用磁盘工具查看 S.M.A.R.T. 状态与测速，或通过 fwupdmgr 检查固件更新"),
+                           icon_name="emblem-system-symbolic", live=True, requires=("gnome-disk-utility", "fwupd"), any_of=True)
+        pack(smart, wrap_label(tr("Inspect NVMe/SATA health in GNOME Disks or run fwupdmgr get-updates in a terminal.",
+                                  "可通过磁盘工具检查硬盘健康状态，或在终端运行 fwupdmgr 检查硬件固件更新。"), "hint"))
+        pack(smart, omni_action_grid([
+            (tr("Open GNOME Disks", "打开磁盘工具（SMART）"), "drive-harddisk-symbolic",
+             lambda: self.panel.launch_external(["gnome-disks"]), ("gnome-disk-utility",)),
+            (tr("Check LVFS Firmware", "检查固件更新"), "software-update-available-symbolic",
+             lambda: self.panel.launch_external(run_terminal_command(["fwupdmgr", "get-updates"],
+                                                                     title=tr("LVFS Firmware Check", "LVFS 固件检查"))),
+             ("fwupd",)),
+        ]))
+        grid_add(grid, smart)
+        return page
+
+    def _build_peripherals(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        grid = pack(page, card_grid(wide, 12))
+
+        usb_card = bento_card(tr("USB PERIPHERALS", "USB 外设列表"), icon_name="drive-removable-media-symbolic", live=True)
         self.usb_box = pack(usb_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         grid_add(grid, usb_card)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        pci_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        pack(pci_card, wrap_label(tr("PCI HARDWARE", "PCI 硬件总线"), "section-title"))
+        pci_card = bento_card(tr("PCI HARDWARE BUS", "PCI 硬件总线"), icon_name="computer-symbolic", live=True)
         self.pci_box = pack(pci_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         pack(right, pci_card)
 
-        print_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        pack(print_card, wrap_label(tr("PRINTERS (CUPS)", "打印机服务"), "section-title"))
+        print_card = bento_card(tr("PRINTERS (CUPS)", "打印机服务（CUPS）"), icon_name="printer-symbolic", live=True)
         self.printer_box = pack(print_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         pack(right, print_card)
         grid_add(grid, right)
+        return page
+
+    def select_subtab(self, key: str | None):
+        if key:
+            self.subtabs.select(key, notify=True)
+
+    def cycle_subtab(self, delta: int):
+        self.subtabs.cycle(delta)
 
     def refresh(self):
         if self.busy:
@@ -150,10 +219,9 @@ class StoragePage(Gtk.Box):
 
         pr = state.get("printers") or {}
         if not pr.get("available"):
-            cups_cmd = "pacman -S cups"
             pack(self.printer_box, wrap_label(
-                tr(f"CUPS printing service is not installed. Install cups ({cups_cmd}) to manage printers and queues here.",
-                   f"本机未安装 CUPS 打印服务。如需管理打印机，可执行 {cups_cmd} 并启用 cups.service。"),
+                tr("CUPS printing service is not installed. Install the cups package to configure printers.",
+                   "未安装 CUPS 打印服务，安装 cups 软件包后可在此查看已配置的打印机。"),
                 "hint",
             ))
         elif not pr.get("printers"):

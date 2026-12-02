@@ -1,4 +1,4 @@
-"""Accessible MD3 + High-Anime widgets shared across Control Center 2.0.
+"""Shared accessible GTK3 widgets and symbolic icon helpers for Selandia Control Center.
 
 The panel ships its own verified symbolic icons. Breeze's 2x export of
 ``input-keyboard-symbolic`` rasterises as a fully opaque square, so the panel
@@ -185,28 +185,68 @@ def data_row(*children: Gtk.Widget, spacing: int = 10) -> Gtk.Box:
     return row
 
 
-def card_grid(wide: bool = True, spacing: int = 12) -> Gtk.Grid:
-    """Responsive 2-column grid on wide windows, single column on narrow."""
+def card_grid(wide: bool = True, spacing: int = 13) -> Gtk.Grid:
+    """8-column Fibonacci bento grid (alternating 5|3 and 3|5 spans on wide; single column on narrow)."""
     grid = Gtk.Grid(column_spacing=spacing, row_spacing=spacing, column_homogeneous=wide)
     grid._wide = wide
-    grid._items = 0
+    grid._row = 0
+    grid._col = 0
+    grid._row_parity = 0
     return grid
 
 
-def grid_add(grid: Gtk.Grid, widget: Gtk.Widget, *, full_width: bool = False):
+def grid_add(grid: Gtk.Grid, widget: Gtk.Widget, *, full_width: bool = False, span: int | None = None):
+    """Attach ``widget`` into an 8-column Fibonacci bento grid (spans 5|3, 3|5, or 8)."""
     widget.set_hexpand(True)
     widget.set_valign(Gtk.Align.START)
     wide = getattr(grid, "_wide", True)
-    cols = 2 if wide else 1
-    if full_width:
-        row = (grid._items + cols - 1) // cols if grid._items % cols else grid._items // cols
-        grid.attach(widget, 0, row, cols, 1)
-        grid._items = (row + 1) * cols
+    total = 8
+    row = getattr(grid, "_row", 0)
+    col = getattr(grid, "_col", 0)
+    parity = getattr(grid, "_row_parity", 0)
+
+    if not wide:
+        if col > 0:
+            row += 1
+            col = 0
+        grid.attach(widget, 0, row, 1, 1)
+        grid._row = row + 1
+        grid._col = 0
+        grid._row_parity = parity + 1
+        return widget
+
+    if full_width or span == total:
+        if col > 0:
+            row += 1
+            col = 0
+            parity += 1
+        grid.attach(widget, 0, row, total, 1)
+        grid._row = row + 1
+        grid._col = 0
+        grid._row_parity = parity + 1
+        return widget
+
+    if span is not None:
+        width = max(1, min(total, int(span)))
+        if col + width > total:
+            row += 1
+            col = 0
+            parity += 1
     else:
-        col = grid._items % cols
-        row = grid._items // cols
-        grid.attach(widget, col, row, 1, 1)
-        grid._items += 1
+        if col == 0:
+            width = 5 if parity % 2 == 0 else 3
+        else:
+            width = total - col
+
+    grid.attach(widget, col, row, width, 1)
+    col += width
+    if col >= total:
+        row += 1
+        col = 0
+        parity += 1
+    grid._row = row
+    grid._col = col
+    grid._row_parity = parity
     return widget
 
 
@@ -237,17 +277,17 @@ def _set_guide_dismissed(page_key: str) -> None:
 
 def nyx_guide_banner(page_key: str, message: str, *, skin: str | None = None,
                      action_label: str | None = None, action_cb=None) -> Gtk.Box:
-    """Compact high-anime Gemini mascot speech-bubble guide banner (dismissible)."""
+    """Compact dismissible guide banner using ``miku-01-mark.svg``."""
     banner = style(Gtk.Box(spacing=10), "nyx-guide-banner")
     banner.set_valign(Gtk.Align.START)
     try:
-        from appearance import mascot_asset
+        import domain_art
         gi.require_version("GdkPixbuf", "2.0")
         from gi.repository import GdkPixbuf
-        avatar_file = mascot_asset(skin, "avatar")
-        if avatar_file.is_file():
-            pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(avatar_file), 36, 36, True)
-            frame = style(Gtk.Box(), "nyx-guide-avatar")
+        mark_file = domain_art.vector("miku-01-mark.svg")
+        if mark_file.is_file():
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(mark_file), 36, 18, True)
+            frame = style(Gtk.Box(), "nyx-guide-mark")
             frame.set_valign(Gtk.Align.CENTER)
             pack(frame, Gtk.Image.new_from_pixbuf(pix))
             pack(banner, frame)

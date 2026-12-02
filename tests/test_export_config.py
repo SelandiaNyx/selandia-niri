@@ -98,12 +98,17 @@ assert target.read_text()==manual
 
     def test_staging_neutralizes_hardware_and_theme_without_copying_personal_artifacts(self):
         before = {name: (ROOT / "niri" / name).read_bytes() for name in
-                  ("conf/display-settings.kdl", "conf/outputs.kdl", "monitor.kdl", "theme/panel.css")}
+                  ("conf/display-settings.kdl", "monitor.kdl", "theme/panel.css")}
         with tempfile.TemporaryDirectory(prefix="niri export user's ") as temporary:
             target = Path(temporary) / "package"
             export_config.stage(target)
-            for name in ("conf/display-settings.kdl", "conf/outputs.kdl", "monitor.kdl"):
+            for name in ("conf/display-settings.kdl", "monitor.kdl"):
                 self.assertNotIn("output ", (target / "niri" / name).read_text())
+            self.assertNotIn("AzurPromilia", (target / "niri/conf/window-rules-games.kdl").read_text())
+            self.assertNotIn("NTEGame", (target / "niri/conf/window-rules-games.kdl").read_text())
+            resume_doc = (target / "docs/RESUME_DIAGNOSTICS.md").read_text()
+            self.assertNotIn("SelandiaNyx", resume_doc)
+            self.assertNotIn("69f5a48fca3b4cfeb0156721b816d402", resume_doc)
             self.assertNotIn("timeout ", (target / "niri/swayidle/config").read_text())
             for relative in (".git", ".validation", ".codex", ".local/wallpaper-engine", "ai-workspace.json",
                              "niri/monitor.kdl.bak", "niri/swayidle/managed.conf"):

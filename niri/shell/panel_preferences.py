@@ -1,4 +1,4 @@
-"""Unified Preferences & Startup page combining Applications, Language, Time & Startup."""
+"""Preferences page: Default Apps, Language, Date/Time & Startup."""
 from __future__ import annotations
 
 import datetime
@@ -7,20 +7,25 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk
 
-from control_widgets import nyx_guide_banner, pack, style, wrap_label
+from control_widgets import pack, wrap_label
+import frontend_state
 from i18n import tr
 from language_controls import LanguageSettings
+from omni_ui import (
+    DependencyStrip,
+    SubtabBar,
+    bento_card,
+    omni_switch,
+)
 from system_controls import ApplicationsSettings, StartupSettings, TimeSettings
 
 
 class PreferencesPage(Gtk.Box):
-    """Four high-cohesion MD3 subtabs replacing four sparse single-column pages."""
-
     SUBTABS = (
         ("applications", "Default apps", "默认应用"),
         ("language", "Language & region", "语言与地区"),
         ("time", "Date & time", "日期与时间"),
-        ("startup", "Startup", "开机启动"),
+        ("startup", "Startup apps", "开机自启"),
     )
 
     def __init__(self, panel):
@@ -28,20 +33,11 @@ class PreferencesPage(Gtk.Box):
         self.panel = panel
         self._clock_source = None
 
-        pack(self, nyx_guide_banner(
-            "preferences",
-            tr("Manage default applications, system language, live clock/timezone, and Niri autostart apps in one place.",
-               "将默认应用、语言与地区、实时时钟/时区同步以及 Niri 开机自启动整合在四个清晰分页中。"),
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
 
-        tab_bar = style(Gtk.Box(spacing=6), "md3-subtabs")
-        self._buttons: dict[str, Gtk.ToggleButton] = {}
-        for key, en, zh in self.SUBTABS:
-            btn = Gtk.ToggleButton(label=tr(en, zh))
-            btn.connect("toggled", self._on_toggle, key)
-            pack(tab_bar, btn, True)
-            self._buttons[key] = btn
-        pack(self, tab_bar)
+        self.subtabs = SubtabBar(self.SUBTABS, self._on_subtab)
+        self._buttons = self.subtabs.buttons
+        pack(self, self.subtabs)
 
         self.stack = Gtk.Stack()
         self.stack.set_hhomogeneous(False)
@@ -64,10 +60,15 @@ class PreferencesPage(Gtk.Box):
 
     def _wrap_time(self, time_page: TimeSettings) -> Gtk.Box:
         wrapper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        clock_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "card")
-        pack(clock_card, wrap_label(tr("LIVE SYSTEM CLOCK", "实时系统时钟"), "section-title"))
+        clock_card = bento_card(tr("SYSTEM CLOCK & CALENDAR", "系统时钟与农历显示"),
+                                tr("Syncs 24-hour time in the top status island and lunar dates in the calendar drawer",
+                                   "同步顶栏信息岛的 24 小时制时钟与日历抽屉的农历显示"),
+                                icon_name="preferences-system-time-symbolic", live=True)
         self._live_time = pack(clock_card, wrap_label("", "clock"))
         self._live_date = pack(clock_card, wrap_label("", "hint"))
+        pack(clock_card, omni_switch(self.panel, "prefs.clock_24h", tr("24-hour time format", "使用 24 小时制"),
+                                     on_change=lambda _v: self._tick_clock())[0])
+        pack(clock_card, omni_switch(self.panel, "prefs.show_lunar", tr("Show Chinese lunar calendar in drawer", "日历抽屉显示农历与节气"))[0])
         pack(wrapper, clock_card)
         pack(wrapper, time_page, True)
         wrapper._inner = time_page
@@ -78,7 +79,8 @@ class PreferencesPage(Gtk.Box):
         if getattr(self, "_live_time", None) is None:
             return GLib.SOURCE_REMOVE
         now = datetime.datetime.now()
-        self._live_time.set_text(now.strftime("%H:%M:%S"))
+        fmt = "%H:%M:%S" if frontend_state.get("prefs.clock_24h", True) else "%I:%M:%S %p"
+        self._live_time.set_text(now.strftime(fmt))
         self._live_date.set_text(now.strftime("%Y-%m-%d  %A"))
         return GLib.SOURCE_CONTINUE
 
@@ -93,12 +95,7 @@ class PreferencesPage(Gtk.Box):
         if src is not None:
             GLib.source_remove(src)
 
-    def _on_toggle(self, btn, key):
-        if not btn.get_active():
-            return
-        for other_key, other in self._buttons.items():
-            if other_key != key and other.get_active():
-                other.set_active(False)
+    def _on_subtab(self, key: str):
         self.stack.set_visible_child_name(key)
         page = self.subpages[key]
         inner = getattr(page, "_inner", page)
@@ -106,12 +103,8 @@ class PreferencesPage(Gtk.Box):
             inner.refresh()
 
     def select_subtab(self, key: str | None):
-        target = key if key in self._buttons else "applications"
-        btn = self._buttons[target]
-        if not btn.get_active():
-            btn.set_active(True)
-        else:
-            self.stack.set_visible_child_name(target)
+        target = key if key in self.subpages else "applications"
+        self.subtabs.select(target, notify=True)
         self.resume()
 
     def cycle_subtab(self, delta: int):

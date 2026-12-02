@@ -19,8 +19,8 @@ from deploy import REQUIRED_SOURCES
 
 def stage(destination, root=ROOT):
     root, destination = Path(root), Path(destination)
-    files = set(REQUIRED_SOURCES) | {"tools/deploy.py", "docs/INSTALL.md", "docs/MAINTENANCE.md", "docs/CONTROL_CENTER.md", "docs/WALLPAPERS.md", "docs/RESUME_DIAGNOSTICS.md", "docs/RUST_COMPONENTS.md", "docs/EMERGENCY_COMPONENTS.md", "docs/GPU_MONITORING.md", "docs/DAILY_USE.md"}
-    for directory, pattern in (("tools", "*.py"), ("tools", "*.c"), ("tests", "*.py")):
+    files = set(REQUIRED_SOURCES) | {"tools/deploy.py", "docs/INSTALL.md", "docs/MAINTENANCE.md", "docs/CONTROL_CENTER.md", "docs/WALLPAPERS.md", "docs/RESUME_DIAGNOSTICS.md", "docs/RUST_COMPONENTS.md", "docs/EMERGENCY_COMPONENTS.md", "docs/GPU_MONITORING.md", "docs/DAILY_USE.md", "docs/DEVELOPMENT.md"}
+    for directory, pattern in (("tools", "*.py"), ("tools", "*.c"), ("tools", "*.sh"), ("tests", "*.py")):
         files.update(str(path.relative_to(root)) for path in (root / directory).glob(pattern))
     for relative in sorted(files):
         source = root / relative
@@ -31,9 +31,29 @@ def stage(destination, root=ROOT):
         shutil.copy2(source, target)
     # These files are user-/hardware-generated. Never ship the source machine's
     # output names, monitor serials, sleep timers or local command overrides.
-    for relative in ("conf/outputs.kdl", "monitor.kdl",
+    for relative in ("monitor.kdl",
                      "conf/local.kdl", "conf/desktop-settings.kdl", "conf/language.kdl"):
         (destination / "niri" / relative).write_text("// Portable defaults; configure this computer in the Control Center.\n")
+    (destination / "niri/conf/window-rules-games.kdl").write_text(
+        "// Portable gaming defaults; add game-specific rules in the Control Center.\n"
+        "window-rule {\n"
+        '    match app-id=r#"^(steam_app_|cs2$|gamescope$)"#\n'
+        "    open-fullscreen true\n"
+        "    variable-refresh-rate true\n"
+        "}\n"
+    )
+    (destination / "docs/RESUME_DIAGNOSTICS.md").write_text(
+        "# 挂起与唤醒诊断采集指南\n\n"
+        "在正式图形会话终端进入项目根目录后，可使用只读采集脚本记录真实挂起与唤醒链路：\n\n"
+        "```bash\n"
+        "timeout --kill-after=2s 3600s python3 -B tools/resume_probe.py record --output .validation/resume-actual\n"
+        "```\n\n"
+        "随后在另一终端执行 `systemctl suspend`，唤醒后按需采集快照：\n\n"
+        "```bash\n"
+        "timeout --kill-after=2s 100s python3 -B tools/resume_probe.py capture --label after --output .validation/resume-actual\n"
+        "```\n\n"
+        "说明：便携导出包已移除源机器的历史启动 ID、硬件拓扑与设备日志。\n"
+    )
     (destination / "niri/swayidle/config").write_text("# Automatic idle actions are disabled until explicitly configured.\n")
     # The guide becomes the root README; its ../ links must move with it.
     guide = (root / "docs/INSTALL.md").read_text().replace("](../", "](")
@@ -53,7 +73,9 @@ def stage(destination, root=ROOT):
         "安装命令：`paru -S --needed mpvpaper linux-wallpaperengine-git`"
         "（或 yay）。sudo 密码须在用户自己的终端输入；安装后重新扫描壁纸库。"
         "nvidia-smi 仅为 NVIDIA 硬件可选指标，Intel/AMD 不需要安装 NVIDIA 软件。\n\n"
-        "本版本包含分段玻璃顶栏与九套深浅配色；壁纸声音默认开启并支持音量／静音，无音频服务时继续静音画面。"
+        "本版本包含三段式 Eww 顶栏（居中可扩展状态岛集成时钟）与 18 套深浅配色（4 套初音主题 + 14 套精选调色板），"
+        "并同步跨生态动态主题（Alacritty、Fish、Bash、btop、cava、Fcitx5+Rime、GTK3/4、Qt6/KDE、mpv）；"
+        "壁纸声音默认开启并支持音量／静音，无音频服务时继续静音画面。"
         "AI 侧栏支持 Ollama 和四类兼容 API 的多配置及本机历史，密钥仅从环境变量读取。"
         "本机编译的兼容后端库和聊天记录均不随包导出；新电脑按安装指南构建适合自己的修补后端。\n")
     with (destination / "VALIDATION.md").open("a") as document:
@@ -80,7 +102,11 @@ def stage(destination, root=ROOT):
                        "[应急组件](docs/EMERGENCY_COMPONENTS.md)。"
                        "本机仍须实测媒体/通知、透明度/穿透、PAM 与休眠唤醒，不随包携带原机证据。\n")
     with (destination / "VALIDATION.md").open("a") as document:
-        document.write("\n当前含18个设置页、通知搜索与分批显示、独立草稿保留及有界读取队列；"
+        document.write("\n当前版本为 Selandia Niri：含 8 大分组 25 个设置页、75 项真实后端控制能力、"
+                       "模块化 Niri KDL（conf/*.kdl + conf/binds/*.kdl）与 CSS（shell/css/*.css）、"
+                       "四档动态性能调度（支持工作/游戏自动切换与 GameMode 联动）、7 层只读系统健康检查、"
+                       "内置系统与 Niri 配置文件管理器及事务式「一键恢复默认配置」（自动快照与验证回滚）；"
+                       "默认包含 fcitx5-rime 输入法，不再依赖已移除的 fuzzel/pavucontrol/blueman/nm-applet/polkit-kde-agent。\n"
                        "使用与资源边界见 [日常操作](docs/DAILY_USE.md)。"
                        "Intel i915/Xe 按需显示可读DRM客户端的最忙引擎占比，首样本和休眠状态不伪造0%；"
                        "接口覆盖范围见 [显卡监控](docs/GPU_MONITORING.md)。\n")

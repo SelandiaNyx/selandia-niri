@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100" fill="none">
+  <g stroke="#39C5BB" stroke-opacity="0.34" stroke-width="0.9">
+    <rect x="1" y="1" width="158" height="98"/>
+    <line x1="98.6" y1="1" x2="98.6" y2="99"/>
+    <line x1="98.6" y1="61.6" x2="159" y2="61.6"/>
+    <line x1="121.4" y1="61.6" x2="121.4" y2="99"/>
+    <path d="M1 99 A98 98 0 0 1 98.6 1 A60.6 60.6 0 0 1 159 61.6 A37.4 37.4 0 0 1 121.4 99 A23 23 0 0 1 98.6 76" stroke="#39C5BB" stroke-opacity="0.58" stroke-width="1.2"/>
+  </g>
+  <line x1="8" y1="16" x2="28" y2="16" stroke="#E12885" stroke-opacity="0.72" stroke-width="1.2"/>
+  <text x="10" y="13" fill="#E12885" fill-opacity="0.78" font-family="monospace" font-size="8" font-weight="700">01 // φ=1.618</text>
+  <text x="104" y="15" fill="#39C5BB" fill-opacity="0.65" font-family="monospace" font-size="7">39° VOCALOID</text>
+</svg>

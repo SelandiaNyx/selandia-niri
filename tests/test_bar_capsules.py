@@ -80,13 +80,14 @@ class BarCapsuleTests(unittest.TestCase):
         rendered,names=bar_backend.render([('probe',1600)],size=16)
         left,right,center=rendered.split('(defwindow ')[1:]
         self.assertIn('current-app',left)
-        self.assertIn('mascot-avatar-64.png',left)
+        self.assertIn('miku-bar-emblem-64.png',left)
         self.assertNotIn('current-app',right+center)
         self.assertIn(' calendar',center)
         self.assertNotIn(' calendar',left+right)
         self.assertIn('island-clock',center)
         self.assertIn('bar-right',right)
-        self.assertIn(':truncate true',left)
+        self.assertIn(':limit-width',left)
+        self.assertNotIn(':truncate true',left)
         self.assertEqual(len(names),3)
 
     def test_height_changes_do_not_alter_horizontal_geometry_or_island_limit(self):
@@ -125,8 +126,9 @@ class BarCapsuleTests(unittest.TestCase):
     def test_side_capsule_ellipses_leave_expanded_island_style_separate(self):
         files=appearance.render_files(appearance.DEFAULTS)
         self.assertIn('.segment .pill:checked',files['eww.css'])
-        self.assertIn('border-radius: 999px',files['eww.css'])
-        self.assertIn('border-radius: 22px; padding: 8px 12px',files['eww.css'])
+        self.assertIn('border-radius: 4px',files['eww.css'])
+        self.assertIn('border-radius: 6px; padding: 5px 12px',files['eww.css'])
+        self.assertIn('miku-01-mark.svg',files['eww.css'])
 
     def test_reservation_covers_idle_capsules_without_double_struts(self):
         for size in (12,16,20):

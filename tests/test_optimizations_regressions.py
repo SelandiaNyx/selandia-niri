@@ -299,5 +299,30 @@ class MetricsPciStreamingTests(unittest.TestCase):
             self.assertNotIn(("8086", "56a0"), sampler.pci_names)
 
 
+class PollingReductionTests(unittest.TestCase):
+    def test_frontend_state_stat_cache_tracks_external_writes_without_clear_cache(self):
+        import frontend_state
+        with tempfile.TemporaryDirectory(prefix="selandia-fstate-") as tmp:
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                frontend_state.clear_cache()
+                self.assertTrue(frontend_state.export_all()["desktop.bar_show_perf"])
+                path = frontend_state.state_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"desktop.bar_show_perf": False}), encoding="utf-8")
+                # Without calling clear_cache(), stat signature detects the external write.
+                self.assertFalse(frontend_state.export_all()["desktop.bar_show_perf"])
+                # Subsequent reads with unchanged stat must not re-read the file.
+                with patch.object(Path, "read_text", side_effect=AssertionError("unexpected disk read")):
+                    self.assertFalse(frontend_state.export_all()["desktop.bar_show_perf"])
+                frontend_state.clear_cache()
+
+    def test_probe_gamemode_prefers_dbus_without_spawning_subprocess(self):
+        import performance_backend
+        with patch.object(performance_backend.shutil, "which", return_value="/usr/bin/gamemoded"), \
+                patch.object(performance_backend, "_probe_gamemode_dbus", return_value=True), \
+                patch.object(performance_backend.subprocess, "run", side_effect=AssertionError("should not fork")):
+            self.assertEqual(performance_backend._probe_gamemode(), (True, True))
+
+
 if __name__ == "__main__":
     unittest.main()

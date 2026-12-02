@@ -1,4 +1,4 @@
-"""Monitor & Processes page 2.0: live sparklines, interactive process killer & clean hardware summary."""
+"""Monitor & Processes page: live sparklines, interactive process manager and hardware summary."""
 from __future__ import annotations
 
 import subprocess
@@ -13,13 +13,13 @@ from control_widgets import (
     data_row,
     grid_add,
     inline_confirm_bar,
-    nyx_guide_banner,
     pack,
     status_badge,
     style,
     wrap_label,
 )
-from i18n import tr, tr_legacy
+from i18n import tr
+from omni_ui import DependencyStrip, bento_card
 from page_host import PageEntry
 from panel_support import box, button, label, scroller
 import process_backend
@@ -40,15 +40,10 @@ class SystemPage:
         system_scroller = scroller(body)
         system_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.ALWAYS)
 
-        pack(body, nyx_guide_banner(
-            "monitor",
-            tr("Watch live CPU/RAM/GPU trend curves, search and safely terminate processes, and inspect full hardware specs.",
-               "实时追踪处理器/内存/双显曲线、直接搜索并温和终止或强杀进程，无需再切去终端打开任务管理器。"),
-            skin="engineer",
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
 
         header = pack(body, box(False, 6))
-        pack(header, label(tr("LIVE TELEMETRY", "实时硬件遥测"), "section-title"), True)
+        pack(header, label(tr("LIVE TELEMETRY", "实时硬件监控"), "section-title"), True)
         pack(header, label(tr("2 s interval", "每 2 秒刷新"), "hint"))
 
         grid = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True)
@@ -123,6 +118,13 @@ class SystemPage:
         sensors_exp.add(self.sensor_readings)
         pack(sensors_card, sensors_exp)
         pack(left_col, sensors_card)
+
+        ports_ref = style(Gtk.Button(label=tr("Scan ports", "扫描端口")), "small-button")
+        ports_ref.connect("clicked", lambda _: self._refresh_open_ports())
+        ports_card = bento_card(tr("LISTENING PORTS & SOCKETS (SS)", "本机监听端口与网络套接字"),
+                                icon_name="network-transmit-receive-symbolic", live=True, header_extra=ports_ref)
+        self.ports_box = pack(ports_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4))
+        pack(left_col, ports_card)
         grid_add(lower, left_col)
 
         # Right column: Structured System Specs (single non-duplicated truth)
@@ -142,16 +144,53 @@ class SystemPage:
         self.display_detail.set_no_show_all(True)
         self.inventory_labels = []
         grid_add(lower, system)
+        self._refresh_open_ports()
 
         return PageEntry(body, system_scroller)
 
+    def _refresh_open_ports(self):
+        def scan():
+            try:
+                res = subprocess.run(["ss", "-tulnH"], capture_output=True, text=True, timeout=3)
+                if res.returncode != 0:
+                    return []
+                rows = []
+                for ln in res.stdout.splitlines()[:14]:
+                    cols = ln.split()
+                    if len(cols) >= 5:
+                        rows.append((cols[0], cols[4]))
+                return rows
+            except (OSError, subprocess.SubprocessError):
+                return []
+
+        def done(rows):
+            box_w = getattr(self, "ports_box", None)
+            if box_w is None or not self.alive:
+                return
+            for ch in box_w.get_children():
+                ch.destroy()
+            if not rows:
+                pack(box_w, wrap_label(tr("No listening TCP/UDP sockets found.", "未检测到监听端口。"), "hint"))
+            for proto, addr in rows:
+                pack(box_w, data_row(wrap_label(addr, "control-label"), status_badge(proto.upper(), "info")))
+            box_w.show_all()
+
+        self.work(scan, done)
+
     def _on_proc_search(self, *_):
         if self._proc_search_timer is not None:
+            self.pending.discard(self._proc_search_timer)
             GLib.source_remove(self._proc_search_timer)
         self._proc_search_timer = GLib.timeout_add(160, self._debounced_proc)
+        self.pending.add(self._proc_search_timer)
 
     def _debounced_proc(self):
+        src = self._proc_search_timer
         self._proc_search_timer = None
+        if src is not None:
+            self.pending.discard(src)
+        if not self.alive:
+            return GLib.SOURCE_REMOVE
         self.refresh_metrics()
         return GLib.SOURCE_REMOVE
 
@@ -202,6 +241,11 @@ class SystemPage:
         if source is not None:
             self.pending.discard(source)
             GLib.source_remove(source)
+        p_src = getattr(self, "_proc_search_timer", None)
+        self._proc_search_timer = None
+        if p_src is not None:
+            self.pending.discard(p_src)
+            GLib.source_remove(p_src)
 
     def refresh_metrics(self, *, prime=False):
         if not self.alive or getattr(self, "metrics_sampler", None) is None:
@@ -390,7 +434,8 @@ class SystemPage:
 
     def copy_system_info(self):
         content = self.system_detail.get_text()
-        self.work(lambda: subprocess.run(["wl-copy"], input=content, capture_output=True,
+        self.work(lambda: subprocess.run(["wl-copy"], input=content,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          text=True, check=True, timeout=5),
                   lambda _: self.feedback(tr("System information copied", "系统信息已复制")), commit=True)
 

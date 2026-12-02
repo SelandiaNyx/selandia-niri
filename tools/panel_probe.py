@@ -1798,6 +1798,8 @@ class PanelInteractionTests(unittest.TestCase):
         self.assertEqual(menu.stack.get_visible_child_name(), "actions")
 
     def test_power_submenu_does_not_dismiss_when_pointer_focus_changes(self):
+        import gi
+        gi.require_version("GtkLayerShell", "0.1")
         from gi.repository import GtkLayerShell
         menu = self.make_power_menu()
         self.assertEqual(GtkLayerShell.get_keyboard_mode(menu), GtkLayerShell.KeyboardMode.EXCLUSIVE)
@@ -1811,6 +1813,8 @@ class PanelInteractionTests(unittest.TestCase):
         self.assertIsNone(menu.result)
 
     def test_panel_positions_and_nonmodal_control_center(self):
+        import gi
+        gi.require_version("GtkLayerShell", "0.1")
         from gi.repository import GtkLayerShell
         control = self.make_control("quick")
         self.assertFalse(GtkLayerShell.is_layer_window(control))

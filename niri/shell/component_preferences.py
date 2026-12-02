@@ -139,7 +139,7 @@ def choose_many(updates, *, restart=True):
     with _lock(preference):
         old = preference.read_bytes() if preference.exists() else None
         values = load();values.update(updates)
-        _commit({preference:(json.dumps(values,indent=2)+'\n').encode()})
+        _commit({preference:(json.dumps(values,indent=2)+'\n').encode()}, private=preference)
     if restart and 'bar' in updates:
         import reload_components
         try:
@@ -167,7 +167,7 @@ def choose_many(updates, *, restart=True):
                 # A concurrent user preference change wins over this rollback.
                 if load()==values:
                     if old is None:preference.unlink(missing_ok=True)
-                    else:_commit({preference:old})
+                    else:_commit({preference:old}, private=preference)
             reload_components.service('waybar','restart')
             raise
     return values

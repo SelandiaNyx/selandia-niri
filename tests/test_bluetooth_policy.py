@@ -62,12 +62,33 @@ class BluetoothPolicyTests(unittest.TestCase):
             self.assertEqual(target.read_text(), "keep")
 
     def test_authentication_cancel_leaves_state_untouched(self):
-        with patch.object(backend.subprocess, "run") as run, patch.object(backend, "read_state") as read:
-            run.return_value.returncode = 126
-            run.return_value.stderr = "Authentication cancelled"
-            with self.assertRaisesRegex(RuntimeError, "cancelled"):
-                backend.apply_auto_enable(False)
-            read.assert_not_called()
-            argv = run.call_args.args[0]
-            self.assertEqual(argv[:3], ["pkexec", "/usr/bin/python3", "-I"])
-            self.assertEqual(argv[-2:], ["admin", "off"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.conf"
+            path.write_text("[Policy]\n#AutoEnable=true\n")
+            shell_dir = str(MODULE.parent)
+            import sys
+            if shell_dir not in sys.path:
+                sys.path.insert(0, shell_dir)
+            import polkit_helper
+            with patch.object(polkit_helper, "write_system_config",
+                              side_effect=RuntimeError("Administrator authentication was cancelled")) as writer:
+                with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                    backend.apply_auto_enable(False, path=path)
+            writer.assert_called_once()
+            self.assertEqual(writer.call_args.args[0], str(path))
+            self.assertIn("AutoEnable=false", writer.call_args.args[1])
+            self.assertTrue(backend.read_state(path=path)["auto_enable"])
+
+    def test_apply_auto_enable_skips_privileged_write_when_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.conf"
+            path.write_text("[Policy]\nAutoEnable=false\n")
+            shell_dir = str(MODULE.parent)
+            import sys
+            if shell_dir not in sys.path:
+                sys.path.insert(0, shell_dir)
+            import polkit_helper
+            with patch.object(polkit_helper, "write_system_config") as writer:
+                state = backend.apply_auto_enable(False, path=path)
+            writer.assert_not_called()
+            self.assertFalse(state["auto_enable"])

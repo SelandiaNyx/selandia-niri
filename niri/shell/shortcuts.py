@@ -50,6 +50,10 @@ ACTION = {
     "close-window": ("Close window", "关闭窗口"),
     "fullscreen-window": ("Fullscreen", "全屏"),
     "maximize-column": ("Maximize column", "最大化列"),
+    "maximize-window-to-edges": ("Maximize window to edges", "窗口贴边最大化"),
+    "expand-column-to-available-width": ("Expand column to available width", "铺满剩余可用宽度"),
+    "focus-column-first": ("Focus first column", "跳至首列"),
+    "focus-column-last": ("Focus last column", "跳至末列"),
     "toggle-window-floating": ("Toggle floating", "切换浮动"),
     "switch-focus-between-floating-and-tiling": ("Focus floating or tiled window", "切换浮动与平铺焦点"),
     "switch-preset-column-width": ("Next column width", "下一档列宽"),
@@ -67,6 +71,9 @@ ACTION = {
     "screenshot": ("Interactive screenshot", "交互截图"),
     "screenshot-screen": ("Screenshot screen", "屏幕截图"),
     "screenshot-window": ("Screenshot window", "窗口截图"),
+    "set-dynamic-cast-window": ("Dynamic cast: focused window", "动态投屏：当前窗口"),
+    "set-dynamic-cast-monitor": ("Dynamic cast: focused monitor", "动态投屏：当前显示器"),
+    "clear-dynamic-cast-target": ("Dynamic cast: clear target", "动态投屏：清空画面"),
 }
 DESKTOP = {
     "launch terminal": ("Terminal", "终端"),
@@ -92,6 +99,11 @@ DESKTOP = {
     "volume mic": ("Mute microphone", "麦克风静音"),
     "brightness up": ("Brightness up", "提高亮度"),
     "brightness down": ("Brightness down", "降低亮度"),
+    "perf-cycle": ("Cycle performance mode", "快捷切换性能模式"),
+    "perf-set": ("Set performance mode", "设置性能模式"),
+    "perf-toggle-auto": ("Toggle dynamic game/work auto-switching", "切换自动游戏/工作性能调度"),
+    "color-pick": ("Native Niri screen color picker", "Niri 原生屏幕取色"),
+    "defaults-restore": ("Restore safe default desktop config", "一键载入默认安全配置"),
 }
 MEDIA = {"next": ("Next track", "下一曲"), "previous": ("Previous track", "上一曲"),
          "play-pause": ("Play or pause", "播放或暂停"), "play": ("Play", "播放"),
@@ -132,16 +144,21 @@ def describe(body, attributes):
             mode = "clipboard" if "write-to-disk=false" in body else "save"
             english += " (" + CAPTURE[mode][0] + ")"
             chinese += "（" + CAPTURE[mode][1] + "）"
-        category = ("Capture", "截图") if action.startswith("screenshot") else ("Windows", "窗口")
+        category = ("Capture", "截图") if action.startswith(("screenshot", "set-dynamic-cast", "clear-dynamic-cast")) else ("Windows", "窗口")
         return english, chinese, *category
     if "workspace" in action:
-        target = re.findall(r'"([^"\\]*)"', body)
+        quoted = re.findall(r'"([^"\\]*)"', body)
+        if quoted:
+            target = quoted[0]
+        else:
+            tokens = [tok for tok in body.strip().rstrip(";").split()[1:] if "=" not in tok]
+            target = tokens[0] if tokens else ""
         if action.endswith("-up"):
             destination = ("previous workspace", "上一个工作区")
         elif action.endswith("-down"):
             destination = ("next workspace", "下一个工作区")
         else:
-            destination = (f"workspace {target[0]}", f"工作区 {target[0]}") if target else ("workspace", "工作区")
+            destination = (f"workspace {target}", f"工作区 {target}") if target else ("workspace", "工作区")
         if action.startswith("focus-"):
             return f"Go to {destination[0]}", f"切换到{destination[1]}", "Workspaces", "工作区"
         follow = ("focus stays", "焦点留在原处") if "focus=false" in body else ("window follows", "窗口跟随")
@@ -160,12 +177,32 @@ def describe(body, attributes):
     return custom, custom, *OTHER
 
 
+def _expand_kdl_files(roots):
+    """Yield KDL files recursively following relative include directives."""
+    visited = set()
+
+    def visit(path: Path):
+        resolved = path.resolve()
+        if resolved in visited or not resolved.is_file():
+            return
+        visited.add(resolved)
+        text = resolved.read_text(encoding="utf-8")
+        yield resolved, text
+        for raw_target in re.findall(r'^\s*include\s+(?:optional=(?:true|false)\s+)?"([^"]+)"', text, re.M):
+            child = Path(raw_target)
+            if not child.is_absolute():
+                child = resolved.parent / child
+            yield from visit(child)
+
+    for root in roots:
+        if root.exists():
+            yield from visit(root)
+
+
 def load_shortcuts():
     bindings = {}
-    for file in (BASE / "conf/binds.kdl", BASE / "conf/local.kdl"):
-        if not file.exists():
-            continue
-        for section in binding_sections(file.read_text()):
+    for _file, text in _expand_kdl_files((BASE / "conf/binds.kdl", BASE / "conf/local.kdl")):
+        for section in binding_sections(text):
             for match in NODE.finditer(section):
                 keys, attributes, body = match.groups()
                 if not body.strip():

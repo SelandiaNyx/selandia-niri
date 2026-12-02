@@ -76,10 +76,14 @@ class SuspendTests(EnglishMessages, unittest.TestCase):
             self.assertIn(restriction, readme)
         sleep = (root / "niri/swayidle/sleep.conf").read_text()
         components = (root / "niri/scripts/components").read_text()
+        lock_unit = (root / "systemd/selandia-lock@.service.in").read_text()
         self.assertIn("before-sleep", sleep)
+        self.assertIn("shell/lock_session.py", sleep)
         self.assertIn('swayidle -w -C "$base/swayidle/sleep.conf"', components)
         self.assertIn("--what=idle:sleep", components)
         self.assertNotIn("--what=handle-lid-switch", components)
+        self.assertIn("Restart=on-failure", lock_unit)
+        self.assertIn("RestartPreventExitStatus=1 2", lock_unit)
 
     def test_stay_awake_refuses_before_anything_is_locked_or_suspended(self):
         lock = Recorder()

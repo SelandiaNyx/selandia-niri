@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""Steam Workshop client, local ACF manifest monitor, comments & auth session store.
+
+Powers the native Wallpaper Engine Pro Studio inside Selandia Control Center:
+- Reads local Steam ``appworkshop_431960.acf`` manifests to track installed,
+  subscribed, and actively downloading Workshop items without private IPC hacks.
+- Queries Steam's Discover & Workshop browse endpoints and hydrates metadata via
+  Valve's official ``GetPublishedFileDetails`` JSON API.
+- Reads and posts community comments and executes Subscribe / Unsubscribe using
+  the user's own authenticated Steam Community session (obtained through the
+  standard embedded WebKitGTK Steam login flow and stored with ``0600`` mode).
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import unquote, urlparse
+
+from bs4 import BeautifulSoup
+import requests
+
+import wallpaper as wp_backend
+from i18n import tr
+
+APP_ID = "431960"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+BROWSE_URL = "https://steamcommunity.com/workshop/browse/"
+SUBSCRIBE_URL = "https://steamcommunity.com/sharedfiles/subscribe"
+UNSUBSCRIBE_URL = "https://steamcommunity.com/sharedfiles/unsubscribe"
+COMMENT_RENDER_URL = "https://steamcommunity.com/comment/PublishedFile_Public/render/{creator}/{wid}/"
+COMMENT_POST_URL = "https://steamcommunity.com/comment/PublishedFile_Public/post/{creator}/{wid}/"
+ALLOWED_IMAGE_HOSTS = (
+    "images.steamusercontent.com",
+    "steamuserimages-a.akamaihd.net",
+    "cdn.akamai.steamstatic.com",
+    "shared.akamai.steamstatic.com",
+    "shared.fastly.steamstatic.com",
+    "avatars.steamstatic.com",
+    "avatars.akamai.steamstatic.com",
+    "community.akamai.steamstatic.com",
+    "community.fastly.steamstatic.com",
+)
+
+WORKSHOP_SORTS = (
+    ("trend", "Trending", "热门趋势"),
+    ("toprated", "Most Popular", "最受欢迎"),
+    ("mostrecent", "Most Recent", "最新发布"),
+    ("lastupdated", "Recently Updated", "最近更新"),
+    ("totaluniquesubscribers", "Most Subscribed", "最多订阅"),
+)
+WORKSHOP_PERIODS = (
+    (1, "Today", "今日"),
+    (7, "This Week", "本周"),
+    (30, "This Month", "本月"),
+    (90, "3 Months", "近三个月"),
+    (365, "This Year", "今年"),
+    (-1, "All Time", "全部时间"),
+)
+WORKSHOP_TYPES = (
+    ("all", "All Types", "全部类型"),
+    ("Scene", "Scene", "场景"),
+    ("Video", "Video", "视频"),
+    ("Web", "Web", "网页"),
+)
+WORKSHOP_GENRES = (
+    ("", "All Genres", "全部分类"),
+    ("Anime", "Anime", "动漫二次元"),
+    ("Game", "Game", "游戏"),
+    ("Cyberpunk", "Cyberpunk", "赛博朋克"),
+    ("Landscape", "Landscape", "风景"),
+    ("Sci-Fi", "Sci-Fi", "科幻"),
+    ("Abstract", "Abstract", "抽象艺术"),
+    ("Music", "Music", "音乐律动"),
+    ("Relaxing", "Relaxing", "治愈舒缓"),
+    ("Minimalist", "Minimalist", "极简主义"),
+    ("Pixel art", "Pixel Art", "像素风"),
+    ("Fantasy", "Fantasy", "奇幻"),
+    ("Technology", "Technology", "科技"),
+)
+WORKSHOP_RESOLUTIONS = (
+    ("", "Any Resolution", "任意分辨率"),
+    ("3840 x 2160", "4K (3840×2160)", "4K 超清"),
+    ("2560 x 1440", "2K (2560×1440)", "2K 高清"),
+    ("1920 x 1080", "1080p", "1080p"),
+    ("Ultrawide 3440 x 1440", "Ultrawide", "带鱼屏"),
+)
+
+_CACHE_LOCK = threading.Lock()
+_BROWSE_CACHE: dict[tuple, tuple[float, dict]] = {}
+_DETAILS_CACHE: dict[str, tuple[float, dict]] = {}
+_CACHE_TTL_SEC = 240.0
+
+
+class SteamAuthRequiredError(RuntimeError):
+    """Raised when a mutating Workshop action requires Steam Community sign-in."""
+
+
+def _state_dir() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "selandia-niri"
+
+
+def _cache_dir() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "selandia-niri/workshop-thumbs"
+
+
+def session_path() -> Path:
+    return _state_dir() / "steam-community-session.json"
+
+
+def webkit_data_dir() -> Path:
+    return _state_dir() / "steam-webkit"
+
+
+def _atomic_write_json(path: Path, payload: dict, *, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def extract_steamid_from_cookie(cookie_value: str) -> str:
+    raw = unquote(str(cookie_value or "")).strip()
+    m = re.match(r"^(\d{17})(?:\|\||%7C%7C)", raw)
+    return m.group(1) if m else ""
+
+
+def load_session() -> dict:
+    path = session_path()
+    if not path.is_file():
+        return {"authenticated": False, "steamid": "", "persona": "", "cookies": {}, "updated_at": 0}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError
+        cookies = data.get("cookies") if isinstance(data.get("cookies"), dict) else {}
+        secure = str(cookies.get("steamLoginSecure") or "")
+        sid = str(cookies.get("sessionid") or "")
+        steamid = str(data.get("steamid") or extract_steamid_from_cookie(secure))
+        return {
+            "authenticated": bool(secure and sid and steamid),
+            "steamid": steamid,
+            "persona": str(data.get("persona") or ""),
+            "cookies": {str(k): str(v) for k, v in cookies.items() if isinstance(k, str) and v is not None},
+            "updated_at": int(data.get("updated_at") or 0),
+        }
+    except (OSError, ValueError, TypeError):
+        return {"authenticated": False, "steamid": "", "persona": "", "cookies": {}, "updated_at": 0}
+
+
+def save_session(cookies: dict[str, str], *, steamid: str = "", persona: str = "") -> dict:
+    clean = {str(k): str(v) for k, v in (cookies or {}).items() if k and v is not None}
+    resolved_id = steamid or extract_steamid_from_cookie(clean.get("steamLoginSecure", ""))
+    if not clean.get("sessionid"):
+        clean["sessionid"] = hashlib.sha256(os.urandom(24)).hexdigest()[:24]
+    if not persona:
+        persona = read_local_steam_account().get("persona", "")
+    payload = {
+        "version": 1,
+        "steamid": resolved_id,
+        "persona": persona,
+        "cookies": clean,
+        "updated_at": int(time.time()),
+    }
+    _atomic_write_json(session_path(), payload, mode=0o600)
+    clear_browse_cache()
+    return load_session()
+
+
+def clear_session() -> None:
+    session_path().unlink(missing_ok=True)
+    wk = webkit_data_dir()
+    if wk.is_dir() and not wk.is_symlink():
+        shutil.rmtree(wk, ignore_errors=True)
+    clear_browse_cache()
+
+
+def clear_browse_cache() -> None:
+    with _CACHE_LOCK:
+        _BROWSE_CACHE.clear()
+
+
+def _http_session(*, include_mature: bool = False, require_auth: bool = False) -> tuple[requests.Session, dict]:
+    sess_info = load_session()
+    if require_auth and not sess_info["authenticated"]:
+        raise SteamAuthRequiredError(
+            tr("Sign in to Steam Community first to subscribe or post comments.",
+               "请先登录 Steam 社区账号后再进行订阅、取消订阅或发表评论。")
+        )
+    client = requests.Session()
+    client.headers.update({
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    })
+    for k, v in sess_info["cookies"].items():
+        client.cookies.set(k, v, domain="steamcommunity.com", path="/")
+    if include_mature:
+        client.cookies.set("wants_mature_content", "1", domain="steamcommunity.com", path="/")
+        client.cookies.set("mature_content", "1", domain="steamcommunity.com", path="/")
+        client.cookies.set("birthtime", "568022401", domain="steamcommunity.com", path="/")
+        client.cookies.set("lastagecheckage", "1-January-1988", domain="steamcommunity.com", path="/")
+    return client, sess_info
+
+
+# ---------------------------------------------------------------------------
+# Local Steam client & ACF Workshop Manifest Parser
+# ---------------------------------------------------------------------------
+def read_local_steam_account(home: Path | None = None) -> dict:
+    """Read local Steam persona & running state (read-only metadata only)."""
+    home_dir = Path(home or Path.home())
+    running = False
+    pid_file = home_dir / ".steam/steam.pid"
+    try:
+        if pid_file.is_file():
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if pid > 0 and Path(f"/proc/{pid}").is_dir():
+                running = True
+    except (OSError, ValueError):
+        pass
+    if not running:
+        try:
+            res = subprocess.run(["pgrep", "-x", "steam"], capture_output=True, text=True, timeout=2)
+            running = res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            running = False
+
+    account_name = ""
+    persona = ""
+    steamid = ""
+    for rel in (".local/share/Steam/config/loginusers.vdf", ".steam/steam/config/loginusers.vdf"):
+        vdf = home_dir / rel
+        if not vdf.is_file():
+            continue
+        try:
+            text = vdf.read_text(encoding="utf-8", errors="ignore")
+            blocks = re.findall(r'"(\d{17})"\s*\{([^{}]*)\}', text, re.S)
+            chosen = None
+            for sid, body in blocks:
+                if re.search(r'"MostRecent"\s+"1"', body):
+                    chosen = (sid, body)
+                    break
+            if chosen is None and blocks:
+                chosen = blocks[0]
+            if chosen:
+                steamid, body = chosen
+                m_acc = re.search(r'"AccountName"\s+"([^"]+)"', body)
+                m_per = re.search(r'"PersonaName"\s+"([^"]+)"', body)
+                account_name = m_acc.group(1) if m_acc else ""
+                persona = m_per.group(1) if m_per else account_name
+            break
+        except OSError:
+            continue
+    return {
+        "steam_running": running,
+        "steamid": steamid,
+        "account": account_name,
+        "persona": persona,
+    }
+
+
+def _parse_acf_section_items(text: str, section_name: str) -> dict[str, dict[str, str]]:
+    """Parse nested numeric ID blocks inside an ACF top-level section."""
+    m = re.search(rf'"{re.escape(section_name)}"\s*\{{', text)
+    if not m:
+        return {}
+    pos = m.end()
+    depth = 1
+    end = pos
+    while end < len(text) and depth > 0:
+        ch = text[end]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        end += 1
+    section_body = text[pos:max(pos, end - 1)]
+    out: dict[str, dict[str, str]] = {}
+    for wid, body in re.findall(r'"(\d+)"\s*\{([^{}]*)\}', section_body, re.S):
+        kv = dict(re.findall(r'"([^"]+)"\s+"([^"]*)"', body))
+        out[wid] = kv
+    return out
+
+
+def local_workshop_state(*, libraries: list[Path] | None = None) -> dict:
+    """Scan local Steam libraries for installed, subscribed & downloading 431960 items."""
+    libs = wp_backend.steam_libraries() if libraries is None else [Path(p) for p in libraries]
+    installed: dict[str, dict] = {}
+    subscribed: set[str] = set()
+    downloading: set[str] = set()
+    total_size = 0
+
+    for lib in libs:
+        ws_root = lib / "steamapps/workshop"
+        content_dir = ws_root / "content" / APP_ID
+        dl_dir = ws_root / "downloads" / APP_ID
+        acf = ws_root / f"appworkshop_{APP_ID}.acf"
+
+        if acf.is_file():
+            try:
+                raw = acf.read_text(encoding="utf-8", errors="ignore")
+                inst_map = _parse_acf_section_items(raw, "WorkshopItemsInstalled")
+                detail_map = _parse_acf_section_items(raw, "WorkshopItemDetails")
+                for wid, info in inst_map.items():
+                    sz = int(info.get("size") or 0) if str(info.get("size", "")).isdigit() else 0
+                    tu = int(info.get("timeupdated") or 0) if str(info.get("timeupdated", "")).isdigit() else 0
+                    item_path = content_dir / wid
+                    installed[wid] = {
+                        "id": wid,
+                        "size": sz,
+                        "timeupdated": tu,
+                        "path": str(item_path) if item_path.is_dir() else "",
+                    }
+                    total_size += sz
+                    subscribed.add(wid)
+                for wid, info in detail_map.items():
+                    subscribed.add(wid)
+                    if wid not in installed or info.get("needsupdate") == "1":
+                        downloading.add(wid)
+            except OSError:
+                pass
+
+        if content_dir.is_dir():
+            try:
+                for child in content_dir.iterdir():
+                    if child.is_dir() and child.name.isdigit():
+                        wid = child.name
+                        if wid not in installed:
+                            try:
+                                mtime = int(child.stat().st_mtime)
+                            except OSError:
+                                mtime = 0
+                            installed[wid] = {"id": wid, "size": 0, "timeupdated": mtime, "path": str(child)}
+                        elif not installed[wid]["path"]:
+                            installed[wid]["path"] = str(child)
+                        subscribed.add(wid)
+            except OSError:
+                pass
+
+        if dl_dir.is_dir():
+            try:
+                for child in dl_dir.iterdir():
+                    if child.name.isdigit():
+                        downloading.add(child.name)
+            except OSError:
+                pass
+
+    return {
+        "installed": installed,
+        "subscribed": subscribed,
+        "downloading": downloading,
+        "total_size": total_size,
+    }
+
+
+def workshop_id_from_path(path: str | Path) -> str:
+    """Extract Steam Workshop numeric ID if the local wallpaper lives under workshop/content/431960/<id>."""
+    parts = Path(path).parts
+    for idx, part in enumerate(parts[:-1]):
+        if part == APP_ID and idx > 0 and parts[idx - 1] == "content":
+            candidate = parts[idx + 1]
+            if candidate.isdigit():
+                return candidate
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Metadata Hydration, Discovery, Browse & Comments
+# ---------------------------------------------------------------------------
+def _normalize_item(raw: dict, local_state: dict) -> dict:
+    wid = str(raw.get("publishedfileid") or "")
+    tags = [str(t.get("tag")) for t in (raw.get("tags") or []) if isinstance(t, dict) and t.get("tag")]
+    tag_set = {t.casefold() for t in tags}
+    kind = "scene" if "scene" in tag_set else ("video" if "video" in tag_set else ("web" if "web" in tag_set else "other"))
+    rating = "mature" if "mature" in tag_set else ("questionable" if "questionable" in tag_set else "everyone")
+    resolutions = [t for t in tags if re.search(r"\d{3,4}\s*x\s*\d{3,4}|4k|ultrawide|dual|triple|dynamic", t, re.I)]
+    inst = local_state["installed"].get(wid)
+    return {
+        "id": wid,
+        "title": str(raw.get("title") or wid).strip(),
+        "preview_url": str(raw.get("preview_url") or ""),
+        "description": str(raw.get("description") or "").strip(),
+        "creator": str(raw.get("creator") or ""),
+        "file_size": int(raw.get("file_size") or 0) if str(raw.get("file_size", "")).isdigit() else 0,
+        "subscriptions": int(raw.get("subscriptions") or 0),
+        "favorited": int(raw.get("favorited") or 0),
+        "views": int(raw.get("views") or 0),
+        "time_created": int(raw.get("time_created") or 0),
+        "time_updated": int(raw.get("time_updated") or 0),
+        "type": kind,
+        "rating": rating,
+        "tags": tags,
+        "resolutions": resolutions,
+        "installed": bool(inst and inst.get("path")),
+        "subscribed": wid in local_state["subscribed"],
+        "downloading": wid in local_state["downloading"] and not bool(inst and inst.get("path")),
+        "local_path": inst["path"] if inst else "",
+    }
+
+
+def fetch_details_batch(wids: list[str], *, local_state: dict | None = None, timeout: float = 12.0) -> list[dict]:
+    clean_ids = [str(w).strip() for w in wids if str(w).strip().isdigit()]
+    if not clean_ids:
+        return []
+    local = local_state if local_state is not None else local_workshop_state()
+    now = time.monotonic()
+    missing: list[str] = []
+    cached_raw: dict[str, dict] = {}
+    with _CACHE_LOCK:
+        for wid in clean_ids:
+            entry = _DETAILS_CACHE.get(wid)
+            if entry and (now - entry[0]) < _CACHE_TTL_SEC:
+                cached_raw[wid] = entry[1]
+            else:
+                missing.append(wid)
+    if missing:
+        data: dict[str, object] = {"itemcount": len(missing)}
+        for idx, wid in enumerate(missing):
+            data[f"publishedfileids[{idx}]"] = wid
+        resp = requests.post(DETAILS_URL, data=data, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+        resp.raise_for_status()
+        details = resp.json().get("response", {}).get("publishedfiledetails", [])
+        with _CACHE_LOCK:
+            for raw in details:
+                wid = str(raw.get("publishedfileid") or "")
+                if wid and raw.get("result", 1) == 1:
+                    _DETAILS_CACHE[wid] = (now, raw)
+                    cached_raw[wid] = raw
+            if len(_DETAILS_CACHE) > 600:
+                oldest = sorted(_DETAILS_CACHE.items(), key=lambda kv: kv[1][0])[:200]
+                for old_k, _ in oldest:
+                    _DETAILS_CACHE.pop(old_k, None)
+    return [_normalize_item(cached_raw[wid], local) for wid in clean_ids if wid in cached_raw]
+
+
+def browse_workshop(*, query: str = "", sort: str = "trend", days: int = 7, kind: str = "all",
+                    rating: str = "everyone", genre: str = "", resolution: str = "",
+                    page: int = 1, include_mature: bool = False, timeout: float = 12.0) -> dict:
+    """Query Steam Workshop for Wallpaper Engine items and hydrate structured metadata."""
+    page = max(1, int(page or 1))
+    cache_key = (query.strip(), sort, int(days), kind, rating, genre, resolution, page, bool(include_mature))
+    now = time.monotonic()
+    local = local_workshop_state()
+    with _CACHE_LOCK:
+        hit = _BROWSE_CACHE.get(cache_key)
+        if hit and (now - hit[0]) < _CACHE_TTL_SEC:
+            refreshed = [{
+                **item,
+                "installed": bool(local["installed"].get(item["id"], {}).get("path")),
+                "subscribed": item["id"] in local["subscribed"],
+                "downloading": item["id"] in local["downloading"] and not bool(local["installed"].get(item["id"], {}).get("path")),
+                "local_path": local["installed"].get(item["id"], {}).get("path", ""),
+            } for item in hit[1]["items"]]
+            return {**hit[1], "items": refreshed}
+
+    params: list[tuple[str, str]] = [
+        ("appid", APP_ID),
+        ("browsesort", sort),
+        ("actualsort", sort),
+        ("section", "readytouseitems"),
+        ("p", str(page)),
+    ]
+    if sort in ("trend", "toprated") and int(days) > 0:
+        params.append(("days", str(int(days))))
+    if query.strip():
+        params.append(("searchtext", query.strip()))
+    if kind and kind != "all":
+        params.append(("requiredtags[]", kind))
+    if rating and rating != "all":
+        params.append(("requiredtags[]", rating))
+    if genre:
+        params.append(("requiredtags[]", genre))
+    if resolution:
+        params.append(("requiredtags[]", resolution))
+    if not include_mature and rating != "Mature":
+        params.append(("excludedtags[]", "Mature"))
+
+    client, sess_info = _http_session(include_mature=bool(include_mature or rating == "Mature"))
+    resp = client.get(BROWSE_URL, params=params, timeout=timeout)
+    resp.raise_for_status()
+    ids = list(dict.fromkeys(re.findall(r"sharedfiles/filedetails/\?id=(\d+)", resp.text)))
+    items = fetch_details_batch(ids[:30], local_state=local, timeout=timeout)
+    if not include_mature and rating != "Mature":
+        items = [it for it in items if it["rating"] != "mature"]
+    result = {
+        "items": items,
+        "page": page,
+        "has_more": len(ids) >= 24,
+        "authenticated": sess_info["authenticated"],
+    }
+    with _CACHE_LOCK:
+        if len(_BROWSE_CACHE) > 64:
+            _BROWSE_CACHE.clear()
+        _BROWSE_CACHE[cache_key] = (now, result)
+    return result
+
+
+def fetch_discover(*, include_mature: bool = False) -> list[dict]:
+    """Fetch Wallpaper Engine-style Discover shelves concurrently."""
+    shelves_spec = (
+        ("trending", tr("Trending This Week", "本周热门"), {"sort": "trend", "days": 7, "rating": "all" if include_mature else "Everyone"}),
+        ("scenes", tr("Featured Interactive Scenes", "精选互动场景 (Scene)"), {"sort": "trend", "days": 30, "kind": "Scene", "rating": "all" if include_mature else "Everyone"}),
+        ("popular", tr("Most Popular", "本月最受欢迎"), {"sort": "toprated", "days": 30, "rating": "all" if include_mature else "Everyone"}),
+        ("anime", tr("Anime Spotlight", "二次元精选"), {"sort": "trend", "days": 30, "genre": "Anime", "rating": "all" if include_mature else "Everyone"}),
+        ("recent", tr("Freshly Uploaded", "最新上传"), {"sort": "mostrecent", "days": -1, "rating": "all" if include_mature else "Everyone"}),
+    )
+
+    def load_one(spec):
+        sid, title, kwargs = spec
+        try:
+            res = browse_workshop(include_mature=include_mature, page=1, **kwargs)
+            return {"id": sid, "title": title, "items": res["items"][:12], "error": ""}
+        except Exception as err:
+            return {"id": sid, "title": title, "items": [], "error": str(err)}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(load_one, shelves_spec))
+
+
+def _parse_comments_html(html: str) -> list[dict]:
+    soup = BeautifulSoup(html or "", "html.parser")
+    results: list[dict] = []
+    for node in soup.select(".commentthread_comment"):
+        cid = str(node.get("id") or "").removeprefix("comment_")
+        author_el = node.select_one(".commentthread_author_link")
+        ts_el = node.select_one(".commentthread_comment_timestamp")
+        text_el = node.select_one(".commentthread_comment_text")
+        ts_text = ""
+        if ts_el is not None:
+            raw_ts = ts_el.get("data-timestamp")
+            if raw_ts and str(raw_ts).isdigit():
+                ts_text = datetime.fromtimestamp(int(raw_ts)).strftime("%Y-%m-%d %H:%M")
+            else:
+                ts_text = ts_el.get("title") or ts_el.get_text(strip=True) or ""
+        results.append({
+            "id": cid,
+            "author": author_el.get_text(strip=True) if author_el else tr("Steam User", "Steam 用户"),
+            "author_url": str(author_el.get("href") or "") if author_el else "",
+            "timestamp": ts_text,
+            "text": text_el.get_text("\n", strip=True) if text_el else "",
+        })
+    return results
+
+
+def fetch_comments(wid: str, creator_id: str = "", *, start: int = 0, count: int = 20, timeout: float = 10.0) -> dict:
+    wid = str(wid).strip()
+    if not wid.isdigit():
+        return {"total": 0, "comments": [], "creator": ""}
+    if not creator_id:
+        items = fetch_details_batch([wid], timeout=timeout)
+        creator_id = items[0]["creator"] if items else ""
+    if not creator_id:
+        return {"total": 0, "comments": [], "creator": ""}
+    client, _ = _http_session()
+    resp = client.get(
+        COMMENT_RENDER_URL.format(creator=creator_id, wid=wid),
+        params={"start": max(0, int(start)), "count": max(1, min(50, int(count)))},
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    return {
+        "total": int(payload.get("total_count") or 0),
+        "comments": _parse_comments_html(payload.get("comments_html", "")),
+        "creator": creator_id,
+    }
+
+
+def post_comment(wid: str, creator_id: str, text: str, *, timeout: float = 12.0) -> dict:
+    wid = str(wid).strip()
+    body = str(text or "").strip()
+    if not wid.isdigit():
+        raise ValueError(tr("Invalid Workshop ID", "无效的创意工坊 ID"))
+    if not body:
+        raise ValueError(tr("Comment cannot be empty", "评论内容不能为空"))
+    if len(body) > 1000:
+        raise ValueError(tr("Comment is too long (max 1000 chars)", "评论过长（最多 1000 字）"))
+    if not creator_id:
+        items = fetch_details_batch([wid], timeout=timeout)
+        creator_id = items[0]["creator"] if items else ""
+    if not creator_id:
+        raise RuntimeError(tr("Cannot resolve Workshop creator ID", "无法获取该壁纸作者 ID"))
+    client, sess_info = _http_session(require_auth=True)
+    resp = client.post(
+        COMMENT_POST_URL.format(creator=creator_id, wid=wid),
+        data={
+            "comment": body,
+            "count": 20,
+            "sessionid": sess_info["cookies"]["sessionid"],
+            "extended_data": json.dumps({"contributors": [creator_id], "appid": int(APP_ID)}),
+            "feature2": -1,
+        },
+        headers={"Referer": f"https://steamcommunity.com/sharedfiles/filedetails/?id={wid}"},
+        timeout=timeout,
+    )
+    if resp.status_code in (401, 403):
+        raise SteamAuthRequiredError(tr("Steam session expired; please sign in again.", "Steam 会话已过期，请重新登录。"))
+    resp.raise_for_status()
+    payload = resp.json()
+    if not payload.get("success"):
+        err_msg = str(payload.get("error") or tr("Steam rejected the comment", "Steam 拒绝了评论提交"))
+        if "login" in err_msg.lower() or "session" in err_msg.lower():
+            raise SteamAuthRequiredError(err_msg)
+        raise RuntimeError(err_msg)
+    return {
+        "total": int(payload.get("total_count") or 0),
+        "comments": _parse_comments_html(payload.get("comments_html", "")),
+        "creator": creator_id,
+    }
+
+
+def _mutate_subscription(url: str, wid: str, *, timeout: float = 12.0) -> dict:
+    wid = str(wid).strip()
+    if not wid.isdigit():
+        raise ValueError(tr("Invalid Workshop ID", "无效的创意工坊 ID"))
+    client, sess_info = _http_session(require_auth=True)
+    resp = client.post(
+        url,
+        data={
+            "id": wid,
+            "appid": APP_ID,
+            "sessionid": sess_info["cookies"]["sessionid"],
+        },
+        headers={"Referer": f"https://steamcommunity.com/sharedfiles/filedetails/?id={wid}"},
+        timeout=timeout,
+    )
+    if resp.status_code in (401, 403):
+        raise SteamAuthRequiredError(tr("Steam session expired; please sign in again.", "Steam 会话已过期，请重新登录。"))
+    resp.raise_for_status()
+    try:
+        payload = resp.json()
+    except ValueError:
+        if "g_steamID = false" in resp.text or "login" in resp.url.lower():
+            raise SteamAuthRequiredError(tr("Steam session expired; please sign in again.", "Steam 会话已过期，请重新登录。"))
+        payload = {"success": 1}
+    if payload.get("success") not in (1, True, None):
+        raise RuntimeError(str(payload.get("message") or f"Steam error ({payload.get('success')})"))
+    clear_browse_cache()
+    return {"ok": True, "id": wid}
+
+
+def subscribe_item(wid: str, *, timeout: float = 12.0) -> dict:
+    return _mutate_subscription(SUBSCRIBE_URL, wid, timeout=timeout)
+
+
+def unsubscribe_item(wid: str, *, timeout: float = 12.0) -> dict:
+    return _mutate_subscription(UNSUBSCRIBE_URL, wid, timeout=timeout)
+
+
+def download_preview_image(url: str, *, timeout: float = 10.0) -> Path | None:
+    """Download and cache a Steam Workshop preview image/GIF safely on disk."""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_IMAGE_HOSTS:
+        return None
+    cache = _cache_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    target = cache / f"{key}.bin"
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, stream=True)
+    resp.raise_for_status()
+    chunks = bytearray()
+    for chunk in resp.iter_content(chunk_size=65536):
+        chunks.extend(chunk)
+        if len(chunks) > 12_000_000:
+            raise ValueError("Preview image exceeds 12 MB limit")
+    if not chunks:
+        return None
+    fd, tmp = tempfile.mkstemp(prefix=".thumb-", dir=cache)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(chunks)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return target
+
+
+def format_size(num_bytes: int) -> str:
+    val = float(max(0, int(num_bytes or 0)))
+    for unit in ("B", "KB", "MB", "GB"):
+        if val < 1024.0 or unit == "GB":
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024.0
+    return "0 B"
+
+
+def open_in_steam(wid: str | None = None) -> bool:
+    url = (
+        f"steam://url/CommunityFilePage/{wid}"
+        if wid and str(wid).isdigit()
+        else f"steam://url/SteamWorkshopPage/{APP_ID}"
+    )
+    opener = shutil.which("xdg-open")
+    if not opener:
+        return False
+    try:
+        subprocess.Popen([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False

@@ -7,8 +7,8 @@
 | 内容 | 默认位置 | 说明 |
 | --- | --- | --- |
 | 生效配置 | `~/.config/niri/config.kdl` | 指向项目的 `niri/config.kdl`；非默认 XDG 路径以部署记录为准 |
-| 安装及恢复记录 | `~/.local/state/selandia-niri/install.json` | 保留原配置及受管理文件的记录 |
-| 用户偏好与聊天记录 | `~/.local/state/selandia-niri/` | 不导出；API 密钥只从指定环境变量读取 |
+| 安装及恢复记录 | `~/.local/state/selandia-niri/install.json` | 保留原配置及 7 处受管理部署路径（含 `niri.service.d/10-gpu-render-guard.conf` 与 `selandia-niri@wallpaper.service.d/10-audio-order.conf`）的记录 |
+| 用户偏好、主题恢复日志与聊天记录 | `~/.local/state/selandia-niri/` | 不导出；含 `application-theme.json`、`fcitx5-theme.json`、`terminal-theme.json`、`mpv-theme.json` 等可逆恢复记录；API 密钥只从指定环境变量读取 |
 | 临时壁纸进程记录 | `$XDG_RUNTIME_DIR/selandia-wallpaper-renderer.json` | 校验 PID、启动时间、父进程和进程组；过期记录无效 |
 | 验证证据与发布备份 | 项目 `.validation/` | 日期对应独立批次；删除前先确认不再需要回滚 |
 | 分享包 | 项目 `dist/` | 重新生成的通用默认配置，不含个人状态或本机兼容二进制库 |
@@ -18,7 +18,7 @@
 ## 功能的正常行为
 
 - 灵动岛只在 SwayNC 可用且允许弹出时展示通知预览，按通知 ID 同步关闭和替换。监听连接断开会撤下旧预览并退避重连；不会为监听而自动启动通知服务。修改 `notification_events.py`、`notification_policy.py` 或 `island.py` 后只需重启受管顶栏 `selandia-niri@waybar.service`。隔离回归入口为 `tools/smoke.py --notification-probe-only`。
-- 应用音量按播放／录音流列出。调整立即生效；同一程序有多个流时分别显示。外部混音器保留为高级路由和声道入口。
+- 应用音量按播放／录音流列出。调整立即生效；同一程序有多个流时分别显示。声音页内置 PipeWire 路由、0–150% 增益、量子/采样率与 EasyEffects DSP，不再依赖外部混音器。
 - 壁纸列表和网格共享搜索与选择。网格缩略图为 224×126 逻辑像素，按可见区域加载；选择后仍需明确应用。
 - 壁纸静音和音量只改变用户明确修改的字段，不重播。音频服务可用性变化才需要重新启动壁纸组件；无服务时继续显示静音画面。
 - 显式音频操作失败时恢复保存的偏好，并尝试恢复本次触及的实际混音状态。若音频服务已断开、恢复也失败，会明确报告；画面不会因此被停止。后台只初始化新音频流一次。
@@ -113,9 +113,9 @@ printf 'probe exit=%s; log=%s\n' "$probe_status" "$probe_log"
 
 工作持续使用项目内 `.staging/`，发布前关键产物另存 `.validation/`；不要因为等待命令而让 `/tmp` 成为唯一副本。
 
-点击右侧时间打开独立日历；该面板使用原生 GTK 按钮网格，不依赖额外程序。日历支持月份导航、周编号与“今天”，再次点击时间或 Esc 关闭。
+点击顶部居中状态岛中的时钟打开独立日历；该面板使用原生 GTK 按钮网格，不依赖额外程序。日历支持月份导航、周编号与“今天”，再次点击时钟或 Esc 关闭。
 
-顶栏当前软件名由 `island.py` 的后台采样更新，仅显示数据，不执行应用名或窗口标题。紧凑胶囊高度在 `bar_backend.py` 使用 Pango 测量，椭圆样式只在 `appearance.py` 生成，Rust 输入轮廓对应半高圆角。不要手改 `niri/theme/eww.css`。验证与发布使用持久 `.staging/bar-capsules-20261011`；发布前保存 `.validation/bar-capsules-20261011/release` 备份，失败恢复整批。只重启托管 Eww，不重启 Niri、不重启其它组件。
+顶栏当前软件名由 `island.py` 的后台采样更新，仅显示数据，不执行应用名或窗口标题。紧凑胶囊高度在 `bar_backend.py` 使用 Pango 测量，胶囊样式只在 `appearance.py` / `theme_renderers.py` 生成，Rust 输入轮廓对应半高圆角。不要手改 `niri/theme/eww.css`。只重启托管 Eww，不重启 Niri、不重启其它组件。
 
 ## 顶栏事件缓存与日历（2026-10-13）
 

@@ -57,6 +57,7 @@ class DesktopState:
     def __init__(self):
         self.windows = {}
         self.workspaces = {}
+        self.outputs_version = 0
         self.focus = None
         self.ready = set()
 
@@ -95,6 +96,8 @@ class DesktopState:
         elif kind == 'WorkspaceUrgencyChanged':
             if data['id'] in self.workspaces:
                 self.workspaces[data['id']]['is_urgent'] = data['urgent']
+        elif kind == 'OutputsChanged':
+            self.outputs_version += 1
         # Ignore future protocol variants and deltas irrelevant to this bar.
 
     def snapshot(self):
@@ -110,6 +113,7 @@ class DesktopFeed:
         self.lock = threading.Lock()
         self.value = DesktopState().snapshot()
         self.version = 0
+        self.outputs_version = 0
         self.thread = threading.Thread(target=self.run, name='niri-events', daemon=True)
 
     def snapshot(self):
@@ -127,6 +131,9 @@ class DesktopFeed:
         with self.lock:
             self.value = snapshot
             self.version += 1
+            if state.outputs_version:
+                self.outputs_version += 1
+                state.outputs_version = 0
 
     def run(self):
         retry = MIN_BACKOFF

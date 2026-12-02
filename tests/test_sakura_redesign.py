@@ -22,22 +22,27 @@ class SakuraRedesignTests(unittest.TestCase):
         i18n.set_language(None)
 
     def test_defaults_and_anime_presets_lead_picker(self):
-        self.assertEqual(appearance.DEFAULTS["preset"], "gemini")
+        self.assertEqual(appearance.DEFAULTS["preset"], "miku_blueprint")
         self.assertEqual(appearance.DEFAULTS["font_size"], 14)
         self.assertEqual(appearance.DEFAULTS["opacity"], 0.95)
         self.assertEqual(appearance.DEFAULTS["eye_care"], "comfort")
-        self.assertEqual(appearance.DEFAULTS["mascot"], "gemini")
+        self.assertEqual(appearance.DEFAULTS["mascot"], "miku_blueprint")
         self.assertEqual(appearance.TEXT_CONTRAST, 7.0)
-        self.assertEqual(appearance.MD3_SHAPE, {"window": 28, "card": 24, "tile": 20, "pill": 16, "button": 14, "badge": 999})
-        self.assertEqual(tuple(appearance.PRESETS)[:5], ("gemini", "sakura", "sora", "lavender", "mint"))
+        self.assertEqual(appearance.MD3_SHAPE, {"window": 10, "card": 6, "tile": 6, "pill": 4, "button": 4, "badge": 3})
+        self.assertEqual(
+            tuple(appearance.PRESETS)[:5],
+            ("miku_blueprint", "miku_cyber", "miku_snow", "miku_sakura", "gemini"),
+        )
         i18n.set_language("zh_CN")
-        self.assertEqual(appearance.preset_label("gemini"), "星辉双子")
-        self.assertEqual(appearance.preset_label("sakura"), "樱花喵")
-        self.assertEqual(appearance.preset_label("sora"), "晴空喵")
+        self.assertEqual(appearance.preset_label("miku_blueprint"), "初音青（深色）")
+        self.assertEqual(appearance.preset_label("miku_cyber"), "初音霓虹（深色）")
+        self.assertEqual(appearance.preset_label("miku_snow"), "雪初音（浅色）")
+        self.assertEqual(appearance.preset_label("miku_sakura"), "樱初音（深色）")
         i18n.set_language("en_US")
-        self.assertEqual(appearance.preset_label("gemini"), "Gemini Starlight")
-        self.assertEqual(appearance.preset_label("sakura"), "Sakura Nyan")
-        self.assertEqual(appearance.preset_label("mint"), "Mint Nyan")
+        self.assertEqual(appearance.preset_label("miku_blueprint"), "Miku Teal (Dark)")
+        self.assertEqual(appearance.preset_label("miku_cyber"), "Miku Neon (Dark)")
+        self.assertEqual(appearance.preset_label("miku_snow"), "Snow Miku (Light)")
+        self.assertEqual(appearance.preset_label("miku_sakura"), "Sakura Miku (Dark)")
 
     def test_all_palettes_and_eye_care_modes_meet_aaa_text_and_secondary_contrast(self):
         for preset in appearance.PRESETS:
@@ -101,7 +106,7 @@ class SakuraRedesignTests(unittest.TestCase):
                     self.assertLess(g["collapsed"], g["island"])
         rendered, _ = bar_backend.render([("DP-1", 1920)], size=13)
         left, right, center = rendered.split("(defwindow ")[1:]
-        self.assertIn("mascot-avatar-64.png", left)
+        self.assertIn("miku-bar-emblem-64.png", left)
         self.assertIn("bar-right", right)
         self.assertNotIn("island-clock", right)
         self.assertIn("island-clock", center)
@@ -142,8 +147,9 @@ class SakuraRedesignTests(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("sakura.svg", files["swaync.css"])
-        self.assertIn("star-sparkle.svg", files["anyrun.css"])
+        self.assertIn("miku-blueprint-peek.png", files["swaync.css"])
+        self.assertIn("miku-surface-anyrun.png", files["anyrun.css"])
+        self.assertIn("miku-01-mark.svg", files["eww.css"])
 
 
 if __name__ == "__main__":

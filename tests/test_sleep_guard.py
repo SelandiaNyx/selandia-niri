@@ -117,6 +117,16 @@ class SleepGuardTests(unittest.TestCase):
             guard._set_awake(True)
         self.commands.assert_not_called()
 
+    def test_toggle_flips_stay_awake_state_under_lock(self):
+        self.inhibit.return_value = True
+        with tempfile.TemporaryDirectory() as directory:
+            pref = Path(directory) / "preferences.json"
+            with patch.object(guard, "preferences_path", return_value=pref):
+                enabled = guard.toggle()
+                self.assertTrue(enabled["awake"])
+                disabled = guard.toggle()
+                self.assertFalse(disabled["awake"])
+
 
 class TimerConfigTests(unittest.TestCase):
     def test_only_active_positive_timeouts_enable_timers(self):

@@ -1,53 +1,57 @@
-/* SwayNC structural shell (GTK 4).
- *
- * theme/swaync.css is imported after this file and supplies the generated MD3
- * roles for the active preset, colour mode and font size.  The constants below
- * are the dark Sakura Nyan fallback tokens. */
-@define-color md3_primary #9da8ff;
-@define-color md3_on_primary #16112b;
-@define-color md3_primary_container #4f4b78;
-@define-color md3_on_primary_container #efeaf8;
-@define-color md3_secondary #ff8dc7;
-@define-color md3_secondary_container #5b4363;
-@define-color md3_on_secondary_container #efeaf8;
-@define-color md3_surface #1b1728;
-@define-color md3_surface_container_low #211c30;
-@define-color md3_surface_container #262138;
-@define-color md3_surface_container_high #312a47;
-@define-color md3_surface_container_highest #3b3451;
-@define-color md3_surface_sunken #13101d;
-@define-color md3_on_surface #efeaf8;
-@define-color md3_on_surface_variant #cfc5e4;
-@define-color md3_outline rgba(239, 234, 248, 0.140);
-@define-color md3_outline_variant rgba(239, 234, 248, 0.060);
-@define-color md3_error #ff8aa0;
-@define-color md3_error_container #694158;
-@define-color md3_on_error_container #efeaf8;
-@define-color bg #1b1728;
-@define-color cc-bg rgba(33, 28, 48, 0.950);
-@define-color noti-bg rgba(49, 42, 71, 0.950);
-@define-color noti-border-color rgba(157, 168, 255, 0.340);
+/* SwayNC structural shell (GTK 4) — Selandia Miku 01 Architectural Blueprint.
+ * theme/swaync.css is imported after this file and supplies the active palette. */
+@define-color md3_primary #39c5bb;
+@define-color md3_on_primary #061617;
+@define-color md3_primary_container #1b4449;
+@define-color md3_on_primary_container #edf8f8;
+@define-color md3_secondary #ff4d97;
+@define-color md3_secondary_container #4a2338;
+@define-color md3_on_secondary_container #edf8f8;
+@define-color md3_surface #0e1418;
+@define-color md3_surface_container_low #121a20;
+@define-color md3_surface_container #141d23;
+@define-color md3_surface_container_high #1c2932;
+@define-color md3_surface_container_highest #24333d;
+@define-color md3_surface_sunken #080c0f;
+@define-color md3_on_surface #edf8f8;
+@define-color md3_on_surface_variant #a2c5ca;
+@define-color md3_outline rgba(237, 248, 248, 0.160);
+@define-color md3_outline_variant rgba(237, 248, 248, 0.070);
+@define-color md3_error #ff6b8b;
+@define-color md3_error_container #572534;
+@define-color md3_on_error_container #edf8f8;
+@define-color draft_line alpha(@md3_on_surface, .10);
+@define-color draft_line_strong alpha(@md3_on_surface, .26);
+@define-color ruler_tick alpha(@md3_on_surface, .34);
+@define-color plate_scrim @md3_surface;
+@define-color miku_teal @md3_primary;
+@define-color miku_crimson @md3_secondary;
+@define-color bg #0e1418;
+@define-color cc-bg rgba(14, 20, 24, 0.950);
+@define-color noti-bg rgba(20, 29, 35, 0.960);
+@define-color noti-border-color @draft_line;
 @define-color text-color @md3_on_surface;
 @define-color text-color-disabled @md3_on_surface_variant;
 
 * {
     font-family: "Adwaita Sans", "Noto Sans CJK SC", "Noto Sans", sans-serif;
-    font-size: 14px;
+    font-size: 13px;
     color: @md3_on_surface;
 }
 .control-center {
     background-color: @cc-bg;
-    background-image: url("../assets/anime/sakura.svg");
-    background-repeat: no-repeat;
-    background-position: right top;
-    background-size: 56px 56px;
+    background-image:
+        linear-gradient(90deg, @md3_surface 0%, @md3_surface 44%, rgba(14, 20, 24, 0.0) 78%),
+        url("../assets/miku/miku-blueprint-peek.png");
+    background-repeat: no-repeat, no-repeat;
+    background-position: left top, right top;
+    background-size: 100% 96px, 137px 96px;
     color: @md3_on_surface;
-    border: 1px solid alpha(@md3_primary, .36);
-    border-radius: 28px;
-    padding: 16px;
-    box-shadow: inset 0 1px alpha(@md3_primary, .20), 0 22px 56px alpha(black, .34);
+    border: 1px solid @draft_line_strong;
+    border-radius: 10px;
+    padding: 13px;
+    box-shadow: inset 0 1px alpha(@md3_on_surface, .06), 0 20px 52px alpha(black, .36);
 }
-/* Upstream paints a rectangular grey row around cards; keep the card surface. */
 .notification-group,
 .notification-group:focus,
 .notification-group:focus-within,
@@ -66,78 +70,76 @@
     background-color: @noti-bg;
     background-image: none;
     color: @md3_on_surface;
-    border: 1px solid alpha(@md3_on_surface, .14);
-    border-left: 4px solid @md3_primary;
-    border-radius: 24px;
-    padding: 8px;
-    box-shadow: inset 0 1px alpha(@md3_on_surface, .08), 0 8px 24px alpha(black, .20);
+    border: 1px solid @draft_line;
+    border-radius: 6px;
+    padding: 10px 13px;
+    box-shadow: none;
 }
 .notification-row .notification-background .notification:hover,
 .notification:hover {
-    background-color: alpha(@md3_surface_container_highest, .96);
-    border-color: alpha(@md3_primary, .48);
-    border-left-color: @md3_secondary;
+    background-color: @md3_surface_container_high;
+    border-color: @draft_line_strong;
 }
 .notification-row .notification-background .notification.critical,
 .notification.critical {
-    border-color: @md3_error;
-    border-left: 4px solid @md3_error;
-    background-color: @md3_error_container;
+    border-color: @draft_line_strong;
+    border-left: 2px solid @miku_crimson;
+    background-color: @md3_surface_container_high;
 }
 .notification-group:focus .notification,
 .notification-row:focus .notification,
 .notification-row:focus-within .notification {
-    outline: 2px solid @md3_primary;
+    outline: 2px solid @miku_teal;
     outline-offset: -2px;
 }
-.notification-content { padding: 10px; }
-.summary { color: @md3_on_surface; font-weight: 700; font-size: 14px; }
+.notification-content { padding: 8px; }
+.summary { color: @md3_on_surface; font-weight: 700; font-size: 13px; }
 .body { color: @md3_on_surface; }
-.time, .app-name { color: @md3_on_surface_variant; font-size: 11px; font-weight: 600; }
-.widget-title { color: @md3_on_surface; margin: 4px 0 16px; }
+.time, .app-name { color: @md3_on_surface_variant; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; }
+.widget-title { color: @md3_on_surface; margin: 4px 0 13px; min-height: 68px; }
 .widget-title > label { font-size: 18px; font-weight: 700; }
-.widget-title > button { font-size: 11px; }
+.widget-title > button { font-size: 10.5px; }
 .widget-dnd {
-    margin: 4px 0 16px;
+    margin: 4px 0 13px;
     color: @md3_on_surface;
-    border: 1px solid alpha(@md3_on_surface, .12);
-    border-radius: 16px;
-    background-color: alpha(@md3_surface_container, .92);
-    padding: 12px;
+    border: 1px solid @draft_line;
+    border-radius: 6px;
+    background-color: @md3_surface_container;
+    padding: 10px 13px;
 }
-.widget-mpris { margin: 4px 0 14px; }
-.widget-mpris-player { border-radius: 24px; padding: 12px; }
+.widget-mpris { margin: 4px 0 12px; }
+.widget-mpris-player { border-radius: 6px; border: 1px solid @draft_line; padding: 12px; }
 button {
     color: @md3_on_surface;
-    background-color: alpha(@md3_surface_container_high, .92);
-    border: 1px solid @md3_outline;
-    border-radius: 14px;
-    padding: 8px 12px;
+    background-color: @md3_surface_container_high;
+    border: 1px solid @draft_line_strong;
+    border-radius: 4px;
+    padding: 6px 12px;
     box-shadow: none;
     text-shadow: none;
-    transition: background-color 140ms ease-out, border-color 140ms ease-out;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 button:hover {
     color: @md3_on_primary_container;
     background-color: @md3_primary_container;
-    border-color: alpha(@md3_primary, .45);
+    border-color: @miku_teal;
 }
 button:checked {
     color: @md3_on_primary_container;
     background-color: @md3_primary_container;
-    border-color: @md3_primary;
+    border-color: @miku_teal;
 }
-button:disabled { opacity: .38; }
-button:focus { outline: none; box-shadow: inset 0 0 0 2px @md3_primary; }
-button.suggested-action { background-color: @md3_primary; color: @md3_on_primary; border-color: @md3_primary; font-weight: 700; }
+button:disabled { opacity: 1; color: alpha(@md3_on_surface, .45); background: transparent; border-color: @draft_line_strong; box-shadow: none; }
+button:focus { outline: none; box-shadow: inset 0 0 0 2px @miku_teal; }
+button.suggested-action { background-color: @miku_teal; color: @md3_on_primary; border-color: @miku_teal; font-weight: 700; }
 .notification-default-action { background: transparent; }
-.close-button { background-color: alpha(@md3_on_surface, .10); border-radius: 999px; }
+.close-button { background-color: transparent; border: 1px solid @draft_line; border-radius: 3px; }
 switch {
-    background-color: alpha(@md3_surface_sunken, .92);
-    border: 1px solid @md3_outline;
-    border-radius: 999px;
+    background-color: @md3_surface_sunken;
+    border: 1px solid @draft_line_strong;
+    border-radius: 3px;
 }
-switch:checked { background-color: @md3_primary; background-image: none; }
-switch slider { background-color: @md3_on_primary; border-radius: 999px; }
+switch:checked { background-color: @miku_teal; border-color: @miku_teal; background-image: none; }
+switch slider { background-color: @md3_on_primary; border-radius: 2px; }
 scrollbar { background: transparent; }
-scrollbar slider { background-color: alpha(@md3_on_surface, .24); border-radius: 999px; }
+scrollbar slider { background-color: @draft_line_strong; border-radius: 1px; }

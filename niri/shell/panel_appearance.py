@@ -1,4 +1,4 @@
-"""Appearance & Eye-Care page 2.0: visual preset grid, eye-care warmth & Gemini mascot skins."""
+"""Appearance & theme settings page: color presets, eye-care modes, artwork, fonts, icons & corners."""
 from __future__ import annotations
 
 import subprocess
@@ -12,13 +12,13 @@ from control_widgets import (
     StickyActionBar,
     card_grid,
     grid_add,
-    nyx_guide_banner,
     pack,
     setting_row,
     style,
     wrap_label,
 )
 from i18n import tr, tr_legacy
+from omni_ui import DependencyStrip, bento_card, omni_combo, omni_segmented, omni_slider, omni_switch
 from page_host import PageEntry
 from panel_motion import animations_enabled, configure_stack
 from panel_support import DESKTOP, box, capture, label, scroller
@@ -35,23 +35,19 @@ class AppearancePage:
         body = box(spacing=12)
         self.appearance_body = body
 
-        pack(body, nyx_guide_banner(
-            "appearance",
-            tr("Pick an anime MD3 theme, switch between 4 Gemini cat-girl forms, and tune eye-care warmth & typography.",
-               "点击卡片即可切换二次元 MD3 主题，支持 4 种 Gemini 猫娘立绘形态与三档护眼暖色模式，选完点击底栏「应用设置」生效。"),
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
 
         wide = getattr(self, "panel_width", 1200) >= 1040
         grid = pack(body, card_grid(wide, 12))
 
         # Left column: Visual Preset Grid + Mode & Eye Care
         theme = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(theme, label(tr("ANIME & MD3 THEMES", "动漫主题与护眼模式"), "section-title"))
+        pack(theme, label(tr("COLOR THEME & PRESETS", "配色主题与预设"), "section-title"))
 
         mode_row = pack(theme, Gtk.Box(spacing=8))
         self.color_mode_combo = Gtk.ComboBoxText()
-        self.color_mode_combo.append("dark", tr("Dark mode", "深色护眼"))
-        self.color_mode_combo.append("light", tr("Light paper", "浅色柔纸"))
+        self.color_mode_combo.append("dark", tr("Dark mode", "深色模式"))
+        self.color_mode_combo.append("light", tr("Light mode", "浅色模式"))
         pack(mode_row, self.color_mode_combo, True)
 
         self.eye_care_combo = Gtk.ComboBoxText()
@@ -85,7 +81,7 @@ class AppearancePage:
             p_accent = PRESETS[key]["accent"]
             p_sec = PRESETS[key]["secondary"]
             prov.load_from_data(
-                f"box {{ background-image: linear-gradient(135deg, {p_accent}, {p_sec}); border-radius: 999px; }}".encode()
+                f"box {{ background-image: linear-gradient(135deg, {p_accent} 0%, {p_accent} 60%, {p_sec} 100%); border-radius: 3px; }}".encode()
             )
             dot.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
             pack(inner, dot)
@@ -110,40 +106,40 @@ class AppearancePage:
         self.color_mode_combo.connect("changed", self._on_appearance_changed)
         self.eye_care_combo.connect("changed", self._on_appearance_changed)
 
-        self.wallpaper_colors_check = Gtk.CheckButton(label=tr("Follow wallpaper colors", "主题配色跟随当前壁纸"))
+        self.wallpaper_colors_check = Gtk.CheckButton(label=tr("Match wallpaper accent colors", "根据壁纸自动生成配色"))
         pack(theme, self.wallpaper_colors_check)
         self.wallpaper_colors_check.connect("toggled", self._on_wallpaper_color_toggled)
         grid_add(grid, theme)
 
-        # Right column: Mascot Skin + Surface/Motion + Fonts
+        # Right column: Sidebar Artwork + Surface/Motion + Fonts
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
         mascot_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(mascot_card, label(tr("GEMINI MASCOT & SURFACE", "看板娘形态与表面质感"), "section-title"))
+        pack(mascot_card, label(tr("SIDEBAR ARTWORK & SURFACE", "侧栏立绘与界面质感"), "section-title"))
         self.mascot_combo = Gtk.ComboBoxText()
         for key, (en, zh) in MASCOT_SKINS.items():
             self.mascot_combo.append(key, tr(en, zh))
         self.mascot_combo.connect("changed", self._on_mascot_changed)
-        pack(mascot_card, setting_row(tr("Gemini mascot form", "Gemini 猫娘立绘形态"), self.mascot_combo,
-                                      tr("Updates sidebar artwork and launcher avatar immediately", "切换侧栏立绘与顶栏头像形态")))
+        pack(mascot_card, setting_row(tr("Sidebar artwork style", "侧栏立绘风格"), self.mascot_combo,
+                                      tr("Updates the sidebar artwork immediately", "即时切换侧栏立绘图片")))
 
-        self.reduced_motion_check = Gtk.CheckButton(label=tr("Reduce motion & transitions", "减少动态与过渡效果"))
+        self.reduced_motion_check = Gtk.CheckButton(label=tr("Reduce motion & transitions", "减少动画与过渡效果"))
         self.reduced_motion_check.connect("toggled", self._on_appearance_changed)
         pack(mascot_card, self.reduced_motion_check)
 
         opacity_row = pack(mascot_card, box(False, 6))
-        pack(opacity_row, label(tr("Surface opacity", "面板不透明度"), "control-label"), True)
+        pack(opacity_row, label(tr("Surface opacity", "窗口不透明度"), "control-label"), True)
         self.opacity_value = pack(opacity_row, label("", "value"))
         self.opacity_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 20, 100, 1)
         self.opacity_scale.set_draw_value(False)
         self.opacity_scale.connect("value-changed", self._on_opacity_changed)
         pack(mascot_card, self.opacity_scale)
-        pack(mascot_card, wrap_label(tr("Recommended 90–100% for crisp eye-care legibility.",
-                                        "建议保持 90–100% 以获得最清晰护眼的文字对比度。"), "hint"))
+        pack(mascot_card, wrap_label(tr("Recommended 90–100% for clear text contrast.",
+                                        "建议保持 90–100% 以保证文字清晰度。"), "hint"))
         pack(right, mascot_card)
 
         fonts = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(fonts, label(tr("TYPOGRAPHY", "字体与清晰度"), "section-title"))
+        pack(fonts, label(tr("TYPOGRAPHY", "字体与字号"), "section-title"))
         self.font_buttons = {}
         self.font_sizes = {}
         for key, title, minimum, maximum, unit in [
@@ -166,6 +162,26 @@ class AppearancePage:
             pack(fonts, setting_row(tr(f"{title} size ({unit})", f"{title}字号（{unit}）"), size_spin))
         pack(right, fonts)
         grid_add(grid, right)
+
+        # Live Icons, Cursors & Window Corner Radius Card
+        extra_card = bento_card(tr("ICONS, CURSORS & WINDOW CORNERS", "图标、光标与窗口圆角"),
+                                tr("Syncs GTK3/GTK4 themes and updates Niri window corner radius live",
+                                   "同步 GTK3/GTK4 图标与光标主题，并实时更新 Niri 窗口圆角"),
+                                icon_name="preferences-desktop-theme-symbolic", live=True)
+        extra_grid = pack(extra_card, card_grid(wide, 12))
+        col_a = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        pack(col_a, omni_combo(self, "appearance.icon_theme", tr("Icon theme", "系统图标包"), [
+            ("Adwaita", "Adwaita"), ("Papirus-Dark", "Papirus Dark"), ("breeze-dark", "Breeze Dark"), ("Tela", "Tela"),
+        ])[0])
+        pack(col_a, omni_combo(self, "appearance.cursor_theme", tr("Cursor theme", "鼠标指针主题"), [
+            ("Adwaita", "Adwaita"), ("breeze_cursors", "Breeze"), ("Bibata-Modern-Ice", "Bibata Modern Ice"),
+        ])[0])
+        grid_add(extra_grid, col_a)
+
+        col_b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        pack(col_b, omni_slider(self, "appearance.corner_radius", tr("Niri window corner radius", "Niri 全局窗口圆角半径"), 0, 32, 2, unit="px")[0])
+        grid_add(extra_grid, col_b)
+        pack(body, extra_card)
 
         pack(wrapper, scroller(body), True)
         self.appearance_bar = StickyActionBar(
@@ -205,7 +221,7 @@ class AppearancePage:
     def _on_mascot_changed(self, *_):
         if self._appearance_guard:
             return
-        skin = self.mascot_combo.get_active_id() or "gemini"
+        skin = self.mascot_combo.get_active_id() or "miku_blueprint"
         if getattr(self, "navigation", None) is not None:
             self.navigation.refresh_mascot(skin)
         self._on_appearance_changed()
@@ -239,7 +255,7 @@ class AppearancePage:
         self.wallpaper_colors_check.set_active(settings.get("wallpaper_colors", False))
         self.color_mode_combo.set_active_id(settings.get("color_mode", "dark"))
         self.eye_care_combo.set_active_id(settings.get("eye_care", "comfort"))
-        self.mascot_combo.set_active_id(settings.get("mascot", "gemini"))
+        self.mascot_combo.set_active_id(settings.get("mascot", "miku_blueprint"))
         self.reduced_motion_check.set_active(settings.get("reduced_motion", False))
         self.theme_combo.set_active_id(settings["preset"])
         self.theme_combo.set_sensitive(not self.wallpaper_colors_check.get_active())
@@ -290,7 +306,7 @@ class AppearancePage:
             "wallpaper_colors": self.wallpaper_colors_check.get_active(),
             "color_mode": self.color_mode_combo.get_active_id(),
             "eye_care": self.eye_care_combo.get_active_id() or "comfort",
-            "mascot": self.mascot_combo.get_active_id() or "gemini",
+            "mascot": self.mascot_combo.get_active_id() or "miku_blueprint",
             "reduced_motion": self.reduced_motion_check.get_active(),
             "preset": self.theme_combo.get_active_id(),
             "font": self.font_buttons["font"].get_font_desc().get_family(),
@@ -312,9 +328,9 @@ class AppearancePage:
         (context.add_class if not animations_enabled(self.surface, not self.reduced_motion)
          else context.remove_class)("reduce-motion")
         if getattr(self, "navigation", None) is not None:
-            self.navigation.refresh_mascot(settings.get("mascot", "gemini"))
+            self.navigation.refresh_mascot(settings.get("mascot", "miku_blueprint"))
         if hasattr(self, "refresh_header_avatar"):
-            self.refresh_header_avatar(settings.get("mascot", "gemini"))
+            self.refresh_header_avatar(settings.get("mascot", "miku_blueprint"))
 
     def apply_appearance(self, reset=False):
         if self.appearance_busy:
@@ -325,7 +341,7 @@ class AppearancePage:
         self.appearance_busy = True
         if self.appearance_apply:
             self.appearance_apply.set_sensitive(False)
-        self.feedback(tr("Applying appearance & eye-care theme…", "正在应用外观与护眼主题…"))
+        self.feedback(tr("Applying appearance settings…", "正在应用外观设置…"))
 
         def apply():
             from wallpaper import with_wallpaper_colors
@@ -357,8 +373,8 @@ class AppearancePage:
             if reload_error:
                 self.feedback(tr("Saved with issues: ", "已保存，部分设置未生效：") + reload_error, True)
             else:
-                self.feedback(tr("Appearance synced across desktop, bar & applications.",
-                                 "外观与护眼配色已同步至桌面、顶栏与系统应用。"))
+                self.feedback(tr("Appearance synced across desktop, top bar, and apps.",
+                                 "外观设置已同步到桌面、顶栏与系统应用。"))
 
         def failed(error):
             self.appearance_busy = False

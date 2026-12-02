@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native settings windows and layer-shell panels, without a browser runtime."""
+"""Selandia Niri — Native GTK3 Control Center & Layer-Shell Panels."""
 from __future__ import annotations
 
 import datetime
@@ -19,10 +19,10 @@ from page_host import PageEntry, PageHost, PageMap, PageSpec
 from background_tasks import READ_POOL
 from surface_registry import CONTROL_MODES, DRAWER_SIDES, SURFACE_COPY, SURFACE_KEYS
 from i18n import tr, tr_legacy
-from navigation_catalog import PAGE_KEYS, PAGES, resolve_route
+from navigation_catalog import PAGE_KEYS, PAGE_SUBTITLES, PAGES, resolve_route
 from settings_navigation import SettingsNavigation
 from command_palette import CommandPalette
-from control_widgets import prepare_icon_theme
+from control_widgets import icon, prepare_icon_theme, style
 from scroll_guard import protect as protect_scroll, handle as handle_scroll
 from panel_support import (
     BASE,
@@ -53,13 +53,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell, Pango
 
 
 class Tasks:
-    """Application-level lifetime for work that must not be truncated.
-
-    Closing the window ends the interface, not a settings transaction: the
-    application stays alive until every side-effecting task has finished, so a
-    multi-step commit and its failure rollback both complete. Read-only tasks do
-    not hold the process; their results are simply dropped with it.
-    """
+    """Application-level lifetime for work that must not be truncated."""
 
     def __init__(self, application):
         self.application = application
@@ -70,8 +64,6 @@ class Tasks:
     def begin(self):
         with self.lock:
             self.active += 1
-        # hold/release always run on the GTK main thread: begin() is called from
-        # a widget callback and end() from the idle callback registered in work().
         self.application.hold()
 
     def end(self):
@@ -89,11 +81,6 @@ class Tasks:
             return not self.active
 
     def resume(self):
-        """A window exists again, so a pending finish request is withdrawn.
-
-        Without this the flag stays set for the rest of the process and the next
-        completed commit would quit an application that is in use again.
-        """
         with self.lock:
             self.finish_requested = False
 
@@ -113,6 +100,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self._shortcut_category = "all"
         self.command_palette = None
         self.header_avatar_image = None
+        self.header_perf_btn = None
         self.drawer_side = DRAWER_SIDES.get(mode)
         app.tasks.resume()
         from appearance import load_settings
@@ -161,19 +149,13 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.set_default_size(width, height)
         self.set_size_request(width, -1 if self.drawer_side else
                               height if mode in ("shortcuts", "control") else -1)
-        # Settings must participate in normal window stacking: native choosers,
-        # authentication agents and other applications can open above them.
         if mode != "control" and GtkLayerShell.is_supported():
             GtkLayerShell.init_for_window(self)
             GtkLayerShell.set_namespace(self, f"selandia-{mode}")
             GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
             GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
-            # Overlays retain monitor-relative placement; the bar reservation
-            # applies to ordinary application windows, not these panels.
             GtkLayerShell.set_exclusive_zone(self, -1)
             GtkLayerShell.set_monitor(self, monitor)
-            # Drawers attach to one side; their native allocation stays fixed
-            # while PanelMotion slides only the painted child.
             if self.drawer_side:
                 edge = (GtkLayerShell.Edge.LEFT if self.drawer_side == "left"
                         else GtkLayerShell.Edge.RIGHT)
@@ -193,8 +175,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
             self.surface.set_size_request(width, height)
             self.drawer_host.set_child(self.surface)
         elif mode == "control":
-            # A paint-through overlay keeps the 1 px shell above child cards,
-            # so their backgrounds cannot clip or erase the rounded outline.
             self.shell = Gtk.Overlay()
             self.add(self.shell)
             self.shell.add(self.surface)
@@ -218,69 +198,85 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.motion = PanelMotion(self.surface, enabled=lambda: not self.reduced_motion,
                                   offset_setter=offset_setter, travel=self.drawer_travel)
         if self.drawer_host is not None:
-            # Start offscreen and transparent so the first mapped frame cannot
-            # flash at the final position before on_map starts the reveal.
             self.surface.set_opacity(0.0)
             self.drawer_host.move_child(self.drawer_travel)
         self.connect("map", self.on_map)
+
+        header = pack(self.surface, box(False, 10, "panel-header"))
         if mode == "control":
-            title, subtitle = "Control Center", "控制中心  ·  Your desktop, at a touch"
+            header.get_style_context().add_class("control-header")
+        elif mode in ("ai", "calendar"):
+            try:
+                import domain_art
+                gi.require_version("GdkPixbuf", "2.0")
+                from gi.repository import GdkPixbuf
+                art_path = domain_art.surface(mode)
+                if art_path.is_file():
+                    scale = max(1, self.get_scale_factor())
+                    pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(art_path), 48 * scale, 48 * scale, True)
+                    art_frame = box(spacing=0, css="surface-art-frame")
+                    art_frame.set_valign(Gtk.Align.CENTER)
+                    img = Gtk.Image.new_from_surface(Gdk.cairo_surface_create_from_pixbuf(pix, scale, None))
+                    pack(art_frame, img)
+                    pack(header, art_frame)
+            except Exception:
+                pass
+        titles = pack(header, box(spacing=2), True)
+        if mode == "control":
+            titles.set_valign(Gtk.Align.CENTER)
+            titles.set_margin_bottom(6)
+            titles.set_margin_top(2)
+            pack(titles, label(tr("Selandia Control Center", "Selandia 控制中心"), "control-heading"))
+            kernel_ver = platform.release().split("-")[0]
+            spec_lbl = label(f"{platform.node()} · Arch Linux {kernel_ver} · Niri", "control-caption", localize=False)
+            spec_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            pack(titles, spec_lbl)
         else:
             copy = SURFACE_COPY[mode]
             title, subtitle = tr(copy[0], copy[1]), tr(copy[2], copy[3])
-        header = pack(self.surface, box(False, 14, "panel-header"))
-        if mode == "control":
-            header.get_style_context().add_class("control-header")
-            from appearance import mascot_asset
-            avatar_path = mascot_asset(preferences.get("mascot", "gemini"), "avatar")
-            if avatar_path.is_file():
-                try:
-                    gi.require_version("GdkPixbuf", "2.0")
-                    from gi.repository import GdkPixbuf
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(avatar_path), 52, 52, True)
-                    avatar_frame = box(spacing=0, css="mascot-avatar-frame")
-                    avatar_frame.set_valign(Gtk.Align.CENTER)
-                    self.header_avatar_image = Gtk.Image.new_from_pixbuf(pixbuf)
-                    pack(avatar_frame, self.header_avatar_image)
-                    pack(header, avatar_frame)
-                except (GLib.Error, OSError, ValueError):
-                    pass
-        titles = pack(header, box(spacing=4), True)
-        if mode == "control":
-            hour = datetime.datetime.now().hour
-            if 5 <= hour < 12:
-                greeting = tr("Good morning, Master", "早上好，主人")
-            elif 12 <= hour < 18:
-                greeting = tr("Good afternoon, Master", "下午好，主人")
-            elif 18 <= hour < 23:
-                greeting = tr("Good evening, Master", "晚上好，主人")
-            else:
-                greeting = tr("Late night, Master", "夜深了，主人")
-            pack(titles, label(tr("Control Center", "控制中心"), "control-heading"))
-            pack(titles, label(f"{greeting} · {platform.node()} · Niri", "control-caption", localize=False))
-        else:
-            pack(titles, label("G E M I N I  ✦  N I R I", "eyebrow", localize=False))
+            pack(titles, label("SELANDIA DESKTOP", "eyebrow", localize=False))
             pack(titles, label(title, "panel-title"))
             pack(titles, label(subtitle, "subtitle"))
         if mode == "control":
+            # Quick performance switcher pill right inside the Control Center header
+            perf_pill = style(Gtk.Button(label=tr("⚖ Balanced", "⚖ 平衡模式")), "header-perf-btn")
+            perf_pill.set_valign(Gtk.Align.CENTER)
+            perf_pill.set_tooltip_text(tr("Click to cycle performance mode · Right-click to open Performance",
+                                          "左键切换性能模式 · 右键打开性能页面"))
+            perf_pill.connect("clicked", lambda _: self.cycle_header_perf())
+            perf_pill.connect("button-press-event", self._on_header_perf_button)
+            pack(header, perf_pill)
+            self.header_perf_btn = perf_pill
+            self._init_header_perf()
+
+            defaults_pill = style(Gtk.Button(label=tr("↺ Defaults", "↺ 默认配置")), "header-defaults-btn")
+            defaults_pill.set_valign(Gtk.Align.CENTER)
+            defaults_pill.set_tooltip_text(tr("System configuration check and safe default restore",
+                                              "系统配置检查与一键恢复默认配置"))
+            defaults_pill.connect("clicked", lambda _: self.select_control_tab("backup", subtab="recovery"))
+            pack(header, defaults_pill)
+            self.header_defaults_btn = defaults_pill
+
             nav_back = pack(header, button("‹", self.nav_back, "close-button", tr("Back (Alt+Left)", "后退（Alt+左）")))
-            nav_back.set_valign(Gtk.Align.START)
+            nav_back.set_valign(Gtk.Align.CENTER)
             self.nav_back_btn = nav_back
             nav_fwd = pack(header, button("›", self.nav_forward, "close-button", tr("Forward (Alt+Right)", "前进（Alt+右）")))
-            nav_fwd.set_valign(Gtk.Align.START)
+            nav_fwd.set_valign(Gtk.Align.CENTER)
             self.nav_fwd_btn = nav_fwd
-            palette_btn = pack(header, button("⌘ Ctrl+K", self.open_command_palette, "small-button",
-                                              tr("Quick search any setting (Ctrl+K)", "全局快搜任意设置或动作（Ctrl+K）")))
-            palette_btn.set_valign(Gtk.Align.START)
+            palette_btn = pack(header, button(tr("⌘ Search Ctrl+K", "⌘ 搜索 Ctrl+K"),
+                                              self.open_command_palette, "header-search-btn",
+                                              tr("Search pages, settings, and quick actions (Ctrl+K)",
+                                                 "搜索页面、设置项与快捷操作（Ctrl+K）")))
+            palette_btn.set_valign(Gtk.Align.CENTER)
             self.live_badge = pack(header, label(tr("●  LIVE", "●  实时"), "live-badge"))
-            self.live_badge.set_valign(Gtk.Align.START)
+            self.live_badge.set_valign(Gtk.Align.CENTER)
             self.live_badge.set_no_show_all(True)
             help_button = pack(header, button("?", lambda: self.show_keyboard_help(help_button),
                                               "close-button", tr("Keyboard help (F1)", "键盘操作帮助（F1）")))
             self.help_button = help_button
-            help_button.set_valign(Gtk.Align.START)
+            help_button.set_valign(Gtk.Align.CENTER)
         close = pack(header, button("×", self.request_close, "close-button", tr("Close (Esc)", "关闭（Esc）")))
-        close.set_valign(Gtk.Align.START)
+        close.set_valign(Gtk.Align.CENTER)
         self.content = pack(self.surface, box(spacing=12, css="panel-content"), True)
         self.status = label("", "status", wrap=True)
         self.status.set_no_show_all(True)
@@ -302,6 +298,107 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         else:
             self.build_ai()
 
+    def _init_header_perf(self):
+        import performance_backend as perf_backend
+        self.work(perf_backend.read_state, self.sync_header_perf)
+
+    def sync_header_perf(self, st: dict):
+        btn = getattr(self, "header_perf_btn", None)
+        if btn is None or not self.alive:
+            return
+        mode = st.get("mode", "balanced")
+        auto_suffix = " · AUTO" if st.get("auto_dynamic", True) else ""
+        btn.set_label(f"{st.get('glyph', '⚡')}  {st.get('label', mode)}{auto_suffix}")
+        ctx = btn.get_style_context()
+        for cls in ("perf-eco", "perf-balanced", "perf-performance", "perf-gaming"):
+            ctx.remove_class(cls)
+        ctx.add_class(f"perf-{mode}")
+        strip = getattr(self, "quick_perf_strip", None)
+        if strip is not None and hasattr(strip, "apply_state"):
+            strip.apply_state(st)
+
+    def cycle_header_perf(self):
+        import performance_backend as perf_backend
+
+        def op():
+            st = perf_backend.cycle_mode(1)
+            try:
+                import island
+                island.send("perf", **perf_backend.bar_payload())
+            except Exception:
+                pass
+            return st
+
+        def done(st):
+            self.sync_header_perf(st)
+            self.feedback(tr(f"Performance mode: {st['label']}", f"已切换性能模式：{st['label']}"))
+
+        self.work(op, done, commit=True)
+
+    def _on_header_perf_button(self, _widget, event):
+        if event.button == Gdk.BUTTON_SECONDARY:
+            self.select_control_tab("performance", focus=False)
+            return True
+        return False
+
+    def execute_palette_action(self, action_id: str):
+        if action_id == "perf:toggle-auto":
+            import performance_backend as perf_backend
+
+            def op_auto():
+                st = perf_backend.toggle_auto()
+                try:
+                    import island
+                    island.send("perf", **perf_backend.bar_payload())
+                except Exception:
+                    pass
+                return st
+
+            self.work(op_auto, lambda st: (
+                self.sync_header_perf(st),
+                self.feedback(tr("Dynamic auto-switching: ON" if st.get("auto_dynamic") else "Dynamic auto-switching: OFF",
+                                 "动态性能自动切换：已开启" if st.get("auto_dynamic") else "动态性能自动切换：已关闭")),
+            ), commit=True)
+            return
+        if action_id == "audit:run":
+            self.select_control_tab("backup", subtab="recovery")
+            return
+        if action_id == "defaults:restore":
+            self.select_control_tab("backup", subtab="recovery")
+            entry = self.page_host.entries.get("backup") if self.page_host else None
+            if entry is not None and hasattr(entry.content, "_ask_load_defaults"):
+                GLib.idle_add(entry.content._ask_load_defaults)
+            return
+        if action_id.startswith("perf:"):
+            target = action_id.split(":", 1)[1]
+            import performance_backend as perf_backend
+
+            def op():
+                st = perf_backend.set_mode(target)
+                try:
+                    import island
+                    island.send("perf", **perf_backend.bar_payload())
+                except Exception:
+                    pass
+                return st
+
+            self.work(op, lambda st: (self.sync_header_perf(st),
+                                      self.feedback(tr(f"Performance mode: {st['label']}",
+                                                       f"已切换性能模式：{st['label']}"))), commit=True)
+            return
+        if action_id.startswith("suite:"):
+            suite_id = action_id.split(":", 1)[1]
+            import software_deps
+            st = software_deps.suite_status(suite_id)
+            if st["all_installed"]:
+                self.feedback(tr("All packages in this suite are already installed.",
+                                 "该套件中的软件包已全部安装完成。"))
+                return
+            cmd = software_deps.run_terminal_install(st["missing_repo"], st["missing_aur"], title=st["title"])
+            self.launch_external(cmd)
+            self.feedback(tr(f"Launched terminal installer for {st['title']}",
+                             f"已打开终端安装：{st['title']}"))
+
     def build_calendar(self):
         from calendar_widget import LocalizedCalendar, date_caption
         from i18n import get_language
@@ -316,16 +413,18 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.calendar = LocalizedCalendar()
         self.calendar.set_hexpand(True)
         pack(calendar_card, self.calendar)
-        # Keep Today/Copy snugly beneath the calendar card inside the scroll body
-        # so on tall 4K screens they are never stranded 1,400 px away at the bottom.
         footer = pack(body, box(spacing=10, css="card"))
         footer.get_style_context().add_class("calendar-footer")
-        date_row = pack(footer, box(False, 10))
-        self.calendar_date = pack(date_row, label("", "calendar-date"))
+        date_row = pack(footer, box(False, 13))
+        self.calendar_day_numeral = pack(date_row, label("", "calendar-hero-day", localize=False))
+        self.calendar_day_numeral.set_valign(Gtk.Align.CENTER)
+        meta_col = pack(date_row, box(spacing=3), True)
+        meta_col.set_valign(Gtk.Align.CENTER)
+        self.calendar_date = pack(meta_col, label("", "calendar-date"))
         self.calendar_date.set_ellipsize(Pango.EllipsizeMode.END)
-        self.calendar_date.set_max_width_chars(12)
-        self.calendar_lunar = pack(date_row, label("", "lunar-label", localize=False), True)
-        self.calendar_lunar.set_xalign(1.0)
+        self.calendar_date.set_max_width_chars(14)
+        self.calendar_lunar = pack(meta_col, label("", "lunar-label", localize=False))
+        self.calendar_lunar.set_xalign(0.0)
         self.calendar_lunar.set_ellipsize(Pango.EllipsizeMode.END)
 
         def get_formatted_date():
@@ -334,8 +433,17 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
 
         def selected(*_):
             year, month, day = self.calendar.get_date()
+            self.calendar_day_numeral.set_text(f"{day:02d}")
             self.calendar_date.set_text(f"{year:04d}-{month+1:02d}-{day:02d}")
-            self.calendar_lunar.set_text(date_caption(year, month + 1, day, get_language() == "zh_CN"))
+            show_lunar = True
+            try:
+                import frontend_state
+                show_lunar = bool(frontend_state.get("prefs.show_lunar", True))
+            except Exception:
+                pass
+            self.calendar_lunar.set_text(
+                date_caption(year, month + 1, day, get_language() == "zh_CN") if show_lunar else ""
+            )
 
         def today():
             date = datetime.date.today()
@@ -347,7 +455,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
             def write_clip():
                 try:
                     subprocess.run(["wl-copy"], input=date_str, text=True,
-                                   capture_output=True, check=True, timeout=4)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=4)
                     return True
                 except (OSError, subprocess.SubprocessError):
                     return False
@@ -375,6 +483,13 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.alive = False
         self.closing = False
         self._close_callback = None
+        ai_req = getattr(self, "ai_request", None)
+        if ai_req is not None:
+            self.ai_request = None
+            try:
+                ai_req.cancel()
+            except Exception:
+                pass
         popover = getattr(self, "active_popover", None)
         if popover is not None:
             popover.popdown()
@@ -388,17 +503,12 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
             self.audio_changes = None
             changes.close()
             thread = changes.thread
-            # Join only a worker that was started; an unstarted thread raises in
-            # the cleanup task. commit=True keeps the process alive until the
-            # child is reaped without blocking GTK or a settings commit.
             if thread.ident is not None:
                 self.work(lambda: thread.join(3), commit=True)
         for source in tuple(self.pending):
             GLib.source_remove(source)
         self.pending.clear()
         if not getattr(self, "rebuilding", False):
-            # A pending commit keeps the application alive until it is complete;
-            # this window itself never waits for it.
             self.get_application().request_finish()
 
     def request_close(self, on_finished=None):
@@ -422,7 +532,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.motion.dismiss(finished)
 
     def reopen(self):
-        """Reverse a close in progress on the same live window."""
         if not self.alive:
             return False
         self._close_callback = None
@@ -482,18 +591,10 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         content.child_focus(Gtk.DirectionType.TAB_FORWARD)
 
     def refresh_header_avatar(self, skin: str | None = None):
-        if self.header_avatar_image is None:
-            return
-        try:
-            from appearance import mascot_asset
-            gi.require_version("GdkPixbuf", "2.0")
-            from gi.repository import GdkPixbuf
-            path = mascot_asset(skin, "avatar")
-            if path.is_file():
-                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 52, 52, True)
-                self.header_avatar_image.set_from_pixbuf(pix)
-        except Exception:
-            pass
+        """Header is purely typographic; forward skin changes to the sidebar plate."""
+        nav = getattr(self, "navigation", None)
+        if nav is not None and hasattr(nav, "refresh_mascot"):
+            nav.refresh_mascot(skin)
 
     def open_command_palette(self):
         if self.command_palette is not None:
@@ -536,20 +637,22 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
 
     def show_keyboard_help(self, anchor):
         content = box(spacing=6)
-        pack(content, label(tr("Keyboard & mouse shortcuts", "键盘与鼠标操控指南"), "section-title"))
-        for instruction in (tr("Ctrl+K  Global setting & command search", "Ctrl+K  全局命令与设置快搜"),
-                            tr("Ctrl+F / /  Search sidebar", "Ctrl+F 或 /  搜索侧栏分类"),
-                            tr("F6  Switch focus between sidebar and page", "F6  在侧栏与页面内容间切换焦点"),
-                            tr("Alt+1…6  Jump to category group", "Alt+1…6  快速切换 6 大分组"),
-                            tr("Ctrl+1…9  Select page", "Ctrl+1…9  切换前 9 页"),
-                            tr("Ctrl+PageUp / PageDown  Cycle subtabs or pages", "Ctrl+PageUp/PageDown  切换子分页或相邻页"),
-                            tr("Alt+← / →  or Mouse Back/Forward  History", "Alt+←/→ 或鼠标侧键  后退 / 前进"),
-                            tr("Alt+Home  Jump to Overview", "Alt+Home  一键返回总览页"),
-                            tr("Ctrl+S  Apply current page", "Ctrl+S  应用当前页更改"),
-                            tr("F5 / Ctrl+R  Refresh current page", "F5 / Ctrl+R  刷新当前页"),
-                            tr("Right-click quick tile  Open detail page", "右键概览磁贴  直接进入对应设置页"),
-                            tr("Top bar  Wheel volume/workspace · Right-click toggle", "顶栏胶囊  滚轮调音量或工作区 · 右键快速开关"),
-                            tr("Esc  Back / cancel / close", "Esc  逐层取消、返回总览或关闭")):
+        pack(content, label(tr("Keyboard & mouse shortcuts", "键盘与鼠标快捷键"), "section-title"))
+        for instruction in (
+            tr("Ctrl+K  Search pages, settings & quick actions", "Ctrl+K  搜索页面、设置项与快捷操作"),
+            tr("Ctrl+F / /  Filter 25 pages in sidebar", "Ctrl+F 或 /  筛选侧栏 25 个页面"),
+            tr("F6  Switch focus between sidebar and page", "F6  在侧栏与页面内容间切换焦点"),
+            tr("Alt+1…8  Jump to category group", "Alt+1…8  跳转到 8 个功能分组"),
+            tr("Ctrl+1…9  Select page", "Ctrl+1…9  切换到前 9 个页面"),
+            tr("Ctrl+PageUp / PageDown  Cycle subtabs or pages", "Ctrl+PageUp/PageDown  切换子标签页或相邻页面"),
+            tr("Alt+← / →  or Mouse Back/Forward  History", "Alt+←/→ 或鼠标侧键  后退 / 前进"),
+            tr("Alt+Home  Jump to Overview", "Alt+Home  返回系统概览"),
+            tr("Mod+Ctrl+P  Cycle performance mode globally", "Mod+Ctrl+P  全局切换性能模式"),
+            tr("Ctrl+S  Apply current page", "Ctrl+S  应用当前页面更改"),
+            tr("F5 / Ctrl+R  Refresh current page", "F5 / Ctrl+R  刷新当前页面"),
+            tr("Top bar  Click or scroll performance pill", "顶栏性能按钮  点击或滚轮切换性能模式"),
+            tr("Esc  Cancel, return to Overview, or close", "Esc  取消、返回系统概览或关闭"),
+        ):
             pack(content, label(instruction, "hint"))
         self.show_popover(anchor, content)
 
@@ -568,7 +671,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         return False
 
     def protect_scroll_controls(self, widget):
-        """Scrolling a settings page must not silently edit the hovered control."""
         protect_scroll(widget)
 
     def on_control_scroll(self, widget, event):
@@ -633,7 +735,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
             if alt and event.keyval in (Gdk.KEY_Home, Gdk.KEY_KP_Home):
                 self.select_control_tab("quick", focus=True)
                 return True
-            if alt and Gdk.KEY_1 <= event.keyval <= Gdk.KEY_6:
+            if alt and Gdk.KEY_1 <= event.keyval <= Gdk.KEY_8:
                 idx = event.keyval - Gdk.KEY_1
                 groups = getattr(self.navigation, "group_first_keys", ())
                 if idx < len(groups):
@@ -704,7 +806,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
             if self.mode == "shortcuts" and getattr(self, "shortcut_search", None) is not None and self.shortcut_search.get_text():
                 self.shortcut_search.set_text("")
                 return True
-            # If user is typing inside an in-page SearchEntry, clear it before leaving the page.
             focused = self.get_focus()
             if isinstance(focused, Gtk.SearchEntry) and focused is not getattr(getattr(self, "navigation", None), "search", None) and focused.get_text():
                 focused.set_text("")
@@ -720,7 +821,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
                 self.focus_control_tab()
             elif self.mode == "control" and self.control_stack.get_visible_child_name() != "quick":
                 self.select_control_tab("quick", focus=True)
-            elif self.mode == "control" and self.quick_details_button.get_active():
+            elif self.mode == "control" and getattr(self, "quick_details_button", None) is not None and self.quick_details_button.get_active():
                 self.quick_details_button.set_active(False)
                 self.quick_details_button.grab_focus()
             else:
@@ -746,12 +847,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.status.set_visible(bool(text))
 
     def work(self, task, done=None, error=None, *, commit=False):
-        """Run every subprocess/network operation away from GTK's event loop.
-
-        ``commit=True`` marks a task with side effects (a settings transaction,
-        a hardware change). Such a task keeps the application alive so closing
-        the window cannot truncate it; read-only tasks end with the process.
-        """
         registry = self.get_application().tasks
         if commit:
             registry.begin()
@@ -769,7 +864,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
                 if error:
                     error(exception)
                 else:
-                    self.feedback(f"Could not complete · 操作失败: {exception}", True)
+                    self.feedback(tr("Could not complete: ", "操作失败：") + str(exception), True)
             elif done:
                 done(result)
             return GLib.SOURCE_REMOVE
@@ -793,15 +888,14 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
                 GLib.idle_add(finish, None, str(exception))
 
     def action(self, command):
-        self.feedback("Applying… · 正在应用…")
+        self.feedback(tr("Applying…", "正在应用…"))
         def failed(error):
-            self.feedback(f"Could not complete · 操作失败: {error}", True)
+            self.feedback(tr("Could not complete: ", "操作失败：") + str(error), True)
             self.refresh_control()
         self.work(command if callable(command) else lambda: capture(command, timeout=12),
-                  lambda _: (self.feedback("Updated · 已更新"), self.refresh_control()), failed, commit=True)
+                  lambda _: (self.feedback(tr("Updated", "已更新")), self.refresh_control()), failed, commit=True)
 
     def launch(self, command):
-        """Unmap before launch so screenshots and external dialogs get a clear stage."""
         self.hide()
 
         def failed(error):
@@ -831,6 +925,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.refreshing = False
         self.manual_control_refresh = False
         self.state = {}
+        self.updating_tiles = False
         self.updating_scales = False
         self.scale_timers = {}
         self.dragging_scales = set()
@@ -843,19 +938,32 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         self.control_stack.set_vhomogeneous(False)
         self.control_pages = PAGE_KEYS
         narrow = self.panel_width < 650
-        columns = pack(self.content, box(narrow, 4 if narrow else 18), True)
+        columns = pack(self.content, box(narrow, 4 if narrow else 13), True)
         self.navigation = SettingsNavigation(self)
         if narrow:
+            self.navigation.set_hexpand(True)
+            self.navigation.set_halign(Gtk.Align.FILL)
             self.navigation.set_size_request(-1, 110)
             if getattr(self.navigation, "mascot_box", None) is not None:
                 self.navigation.mascot_box.set_no_show_all(True)
                 self.navigation.mascot_box.hide()
+        else:
+            self.navigation.set_hexpand(False)
+            self.navigation.set_halign(Gtk.Align.START)
         self.control_switcher = self.navigation.list
-        pack(columns, self.navigation)
-        pages = pack(columns, box(spacing=4 if narrow else 12), True)
-        self.page_heading = pack(pages, label("", "settings-page-title"))
-        self.page_heading.set_no_show_all(True)
+        columns.pack_start(self.navigation, False, False, 0)
+
+        pages = pack(columns, box(spacing=8 if narrow else 13), True)
+        pages.set_hexpand(True)
+        from drafting_widgets import DraftingHero
+        compact_hero = self.available_height < 738 or self.panel_width < 900
+        self.drafting_hero = pack(pages, DraftingHero("quick", compact=compact_hero))
+        self.page_hero_bar = self.drafting_hero
+        self.page_heading = self.drafting_hero.title_label
+        self.page_subtitle = self.drafting_hero.subtitle_label
+        self.page_hero_icon = None
         pack(pages, self.control_stack, True)
+
         self.quick_sampler = None
         titles = {key: tr(english, chinese) for key, english, chinese, *_ in PAGES}
         specs = [PageSpec(key, titles[key], lambda k=key: self._page_factory(k))
@@ -894,19 +1002,16 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         return PageEntry(body, scroller(body))
 
     def build_sound(self):
-        """Compatibility adapter for the former eager page builder."""
         if self.page_host is not None:
             return self.page_host.ensure("sound").content
         return self._build_sound().content
 
     def build_system(self):
-        """Compatibility adapter for the former eager page builder."""
         if self.page_host is not None:
             return self.page_host.ensure("monitor").content
         return self._build_system().content
 
     def build_appearance(self):
-        """Compatibility adapter for the former eager page builder."""
         if self.page_host is not None:
             return self.page_host.ensure("appearance").content
         return self._build_appearance().content
@@ -923,24 +1028,38 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
 
     def _build_settings_page(self, key):
         from desktop_controls import DesktopSettings, InputSettings
+        from panel_backup import BackupPage
         from panel_bluetooth import BluetoothPage
+        from panel_capture import CapturePage
+        from panel_configs import ConfigsPage
+        from panel_gaming import GamingPage
         from panel_logs import LogsPage
         from panel_network import NetworkPage
         from panel_packages import PackagesPage
+        from panel_performance import PerformancePage
         from panel_preferences import PreferencesPage
+        from panel_remote import RemotePage
         from panel_security import SecurityPage
         from panel_services import ServicesPage
         from panel_storage import StoragePage
+        from panel_virtualization import VirtualizationPage
         from system_controls import NotificationSettings, PowerSettings
         factories = {
+            "performance": PerformancePage,
+            "gaming": GamingPage,
             "network": NetworkPage,
             "bluetooth": BluetoothPage,
+            "remote": RemotePage,
             "input": InputSettings,
             "storage": StoragePage,
             "desktop": DesktopSettings,
+            "capture": CapturePage,
             "services": ServicesPage,
             "logs": LogsPage,
             "packages": PackagesPage,
+            "backup": BackupPage,
+            "configs": ConfigsPage,
+            "virtualization": VirtualizationPage,
             "security": SecurityPage,
             "power": PowerSettings,
             "notifications": NotificationSettings,
@@ -962,6 +1081,13 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
                 and self.control_stack.get_visible_child_name() == name)
 
     def _refresh_page(self, name):
+        try:
+            import omni_ui
+            live = getattr(omni_ui, "LIVE", None)
+            if live is not None and hasattr(live, "refresh_visible"):
+                live.refresh_visible()
+        except Exception:
+            pass
         if self.page_visible("quick"):
             self.refresh_control()
             media = getattr(self, "media_controls", None)
@@ -998,7 +1124,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         if not self.page_visible(name):
             return
         if getattr(self, "live_badge", None) is not None:
-            self.live_badge.set_visible(name in ("quick", "monitor"))
+            self.live_badge.set_visible(name in ("quick", "monitor", "performance"))
         if name == "quick":
             self.refresh_control()
             media = getattr(self, "media_controls", None)
@@ -1059,7 +1185,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
 
     def start_quick_tick(self):
         if self.quick_tick_source is None and self.alive:
-            # 10s cadence (down from 5s) cuts idle Overview subprocess churn in half.
             self.quick_tick_source = GLib.timeout_add_seconds(10, self.refresh_control)
             self.pending.add(self.quick_tick_source)
 
@@ -1081,11 +1206,37 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
                     entry.content.select_subtab(subtab)
             self.control_stack.set_visible_child_name(tab)
             self.navigation.select(tab, focus=focus)
-            spec = next(item for item in PAGES if item[0] == tab)
-            self.page_heading.set_text(tr(spec[1], spec[2]))
-            self.page_heading.set_visible(self.panel_width >= 650 or tab != "wallpapers")
+            try:
+                import omni_ui
+                live = getattr(omni_ui, "LIVE", None)
+                if live is not None and hasattr(live, "refresh_page"):
+                    live.refresh_page(tab)
+            except Exception:
+                pass
+            hero = getattr(self, "drafting_hero", None)
+            if hero is not None:
+                hero.set_page(tab)
+            else:
+                spec = next(item for item in PAGES if item[0] == tab)
+                self.page_heading.set_text(tr(spec[1], spec[2]))
+                sub_pair = PAGE_SUBTITLES.get(tab)
+                if getattr(self, "page_subtitle", None) is not None:
+                    self.page_subtitle.set_text(tr(*sub_pair) if sub_pair else "")
+            immersive = tab == "wallpapers"
+            if getattr(self, "navigation", None) is not None:
+                self.navigation.set_no_show_all(immersive)
+                if immersive:
+                    self.navigation.hide()
+                else:
+                    self.navigation.show_all()
+            if getattr(self, "page_hero_bar", None) is not None:
+                self.page_hero_bar.set_no_show_all(immersive)
+                if immersive:
+                    self.page_hero_bar.hide()
+                else:
+                    self.page_hero_bar.show_all()
             if getattr(self, "live_badge", None) is not None:
-                self.live_badge.set_visible(tab in ("quick", "monitor"))
+                self.live_badge.set_visible(tab in ("quick", "monitor", "performance"))
             if _record:
                 rec = (tab, subtab)
                 if self._nav_index < 0 or self._nav_history[self._nav_index] != rec:
@@ -1096,8 +1247,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
                 self.focus_control_tab()
 
     def language_changed(self, *_):
-        # Recreate this settings window through the application. Preserve the
-        # selected page; never terminate another process or discard an AI chat.
         app = self.get_application()
         tab = self.control_stack.get_visible_child_name()
         def update():
@@ -1129,7 +1278,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         search.connect("search-changed", self.filter_shortcuts)
         self.shortcut_search = search
         pack(self.content, search)
-        # Category filter strip for instant one-click narrowing.
         cat_flow = Gtk.FlowBox()
         cat_flow.set_selection_mode(Gtk.SelectionMode.NONE)
         cat_flow.set_column_spacing(6)
@@ -1203,7 +1351,6 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
         for item in self.shortcuts:
             if active_cat != "all" and item["category"] != active_cat:
                 continue
-            # Search indexes both languages; the row itself renders only one.
             if query and query not in item["search"]:
                 continue
             groups.setdefault(item["category"], []).append(item)
@@ -1226,10 +1373,7 @@ class Panel(AudioPage, SystemPage, AppearancePage, QuickControlsPage, AiPage, Gt
 
 class Shell(Gtk.Application):
     def __init__(self, mode):
-        # GTK 3 uses the program name for xdg_toplevel.app_id, independently of
-        # the per-display D-Bus application ID below. Keep compositor rules stable.
         GLib.set_prgname("org.selandia.Glass")
-        # A nested preview must never toggle a panel in the user's real session.
         display_id = re.sub(r"[^A-Za-z0-9_]", "_", os.environ.get("WAYLAND_DISPLAY", "desktop"))
         identity = "control" if mode in CONTROL_MODES else mode
         super().__init__(application_id=f"org.selandia.Glass.{identity}.d{display_id}",
@@ -1240,13 +1384,10 @@ class Shell(Gtk.Application):
         self.tasks = Tasks(self)
 
     def request_finish(self):
-        """Quit now unless a side-effecting task still has to complete."""
         if self.tasks.request_finish():
             self.quit()
 
     def reload_theme(self):
-        # Re-check the icon theme too: the panel's verified symbolic icons must
-        # win again after a light/dark switch changes gtk-icon-theme-name.
         prepare_icon_theme()
         screen = Gdk.Screen.get_default()
         providers = []
@@ -1295,8 +1436,6 @@ class Shell(Gtk.Application):
 
     def rebuild_control(self, tab):
         old = self.window
-        # Keep the application alive while replacing the window after a locale
-        # change. Existing workers see old.alive=False and discard stale results.
         self.hold()
         old.rebuilding = True
         old.destroy()

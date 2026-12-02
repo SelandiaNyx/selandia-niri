@@ -231,6 +231,18 @@ def lock(*, base=BASE, timeout=10, locker=("swaylock",), runtime=None, launcher=
         record = read_record(record_path)
         if confirmed(record, display):
             return record
+        # Honor Control Center clipboard wipe-on-lock privacy toggle cleanly.
+        try:
+            import frontend_state
+            if frontend_state.get("capture.clip_wipe_on_lock", False):
+                subprocess.run(["wl-copy", "--clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False)
+                subprocess.run(["cliphist", "wipe"], capture_output=True, timeout=2, check=False)
+                thumb_dir = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "selandia-niri" / "cliphist-thumbs"
+                if thumb_dir.is_dir():
+                    for thumb in thumb_dir.glob("*.png"):
+                        thumb.unlink(missing_ok=True)
+        except Exception:
+            pass
         config = Path(base) / "theme/swaylock.conf"
         if not config.exists():
             config = Path(base) / "swaylock/config"

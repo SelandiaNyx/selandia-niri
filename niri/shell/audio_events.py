@@ -19,11 +19,12 @@ MAX_BACKOFF = 10.0
 
 
 class AudioChanges:
-    def __init__(self, stopping, *, command=None, facilities=('sink', 'server')):
+    def __init__(self, stopping, *, command=None, facilities=('sink', 'server'), on_change=None):
         self.stopping = stopping
         names = '|'.join(re.escape(name) for name in facilities)
         self.event = re.compile(r"^Event '(?:new|change|remove)' on (?:" + names + r") #\d+$") if names else re.compile(r'(?!)')
         self.command = list(command) if command else list(COMMAND)
+        self.on_change = on_change
         self.closed = threading.Event()
         self.changed = threading.Event()
         self.changed.set()
@@ -31,6 +32,14 @@ class AudioChanges:
         self.child = None
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.run, name='audio-events', daemon=True)
+
+    def _mark_changed(self):
+        self.changed.set()
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:
+                pass
 
     def done(self):
         return self.stopping.is_set() or self.closed.is_set()
@@ -72,7 +81,7 @@ class AudioChanges:
                 if discard:
                     discard = False
                 elif len(raw) <= MAX_LINE and self.event.fullmatch(raw.decode('utf-8', 'replace').strip()):
-                    self.changed.set()
+                    self._mark_changed()
             if len(data) > MAX_LINE:
                 # Oversized partial line: drop it and ignore its tail as well.
                 data, discard = b'', True
@@ -114,13 +123,13 @@ class AudioChanges:
                 with self.lock:
                     self.child = child
                 self.connected = True
-                self.changed.set()
+                self._mark_changed()
                 received = self.read(child)
             except OSError:
                 pass
             finally:
                 self.reap()
-                self.changed.set()
+                self._mark_changed()
             if self.done():
                 break
             if received:

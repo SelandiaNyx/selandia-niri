@@ -101,9 +101,36 @@ def read_account_state() -> dict:
     groups = sorted({g.gr_name for g in grp.getgrall() if user in g.gr_mem or g.gr_gid == pw.pw_gid})
     polkit_running = False
     keyring_running = False
+    if shutil.which("systemctl"):
+        try:
+            polkit_running = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "selandia-niri@polkit.service"],
+                capture_output=True, timeout=3,
+            ).returncode == 0
+            keyring_running = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "gnome-keyring-daemon.service"],
+                capture_output=True, timeout=3,
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pass
     if shutil.which("pgrep"):
-        polkit_running = subprocess.run(["pgrep", "-f", "polkit"], capture_output=True, timeout=3).returncode == 0
-        keyring_running = subprocess.run(["pgrep", "-x", "gnome-keyring-daemon"], capture_output=True, timeout=3).returncode == 0
+        if not polkit_running:
+            # Match only user-owned Polkit authentication agents, never root polkitd.
+            agent_pattern = (
+                r"(^|/)polkit_agent\.py($|[[:space:]])|"
+                r"polkit-(kde|gnome)-authentication-agent-1|"
+                r"(lxqt-policykit|mate-polkit|xfce-polkit)"
+            )
+            polkit_running = subprocess.run(
+                ["pgrep", "-u", str(uid), "-f", agent_pattern],
+                capture_output=True, timeout=3,
+            ).returncode == 0
+        if not keyring_running:
+            # Linux truncates /proc/<pid>/comm at 15 chars ("gnome-keyring-d"), so match argv with -f.
+            keyring_running = subprocess.run(
+                ["pgrep", "-u", str(uid), "-f", r"(^|/)gnome-keyring-daemon($|[[:space:]])"],
+                capture_output=True, timeout=3,
+            ).returncode == 0
     return {
         "user": user,
         "full_name": (pw.pw_gecos.split(",", 1)[0] or user).strip(),

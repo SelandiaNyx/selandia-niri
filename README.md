@@ -1,20 +1,31 @@
-# Selandia Glass · 澄澈桌面
+# Selandia Niri · Arch Linux 桌面配置
+
+2026-12-02：核心架构与跨生态主题更新：
+- **统一跨生态动态主题（18 套深浅配色）**：内置 18 套深浅配色（4 套初音主题皮肤 + 14 套精选深浅调色板，默认深色模式、`10/6/4 px` 紧凑圆角与 WCAG AAA ≥ 7:1 文字对比度），同步应用于 Niri、控制中心、Eww 顶栏与顶部居中可扩展状态岛、Anyrun、SwayNC、SwayLock，以及 **Alacritty、Fish、Bash、btop、cava、Fcitx5+Rime、GTK 3/4、Qt 6/KDE、mpv**。
+- **按需依赖感知与就地安装提示**：控制中心自动检测系统已装软件包，已安装功能纯净展示，仅在缺少对应软件包的功能模块内就地显示缺失提示与一键安装按钮。
+- **内置系统与 Niri 配置文件管理（25 个设置页）**：分类管理 17 份模块化 Niri KDL、7 份桌面组件配置及 11 份 Arch 底层 `/etc` 系统配置，内置保存前真实语法校验（`niri validate` / JSON / INI）、自动时间戳备份、一键撤销、实时热重载与 Polkit 白名单提权安全写入。
+- **动态顺序工作区与依赖精简**：工作区交由 Niri 原生顺序编号（`1, 2, 3…`）；默认包含 `fcitx5-rime` 输入法，不再依赖已移除的 `fuzzel`、`polkit-kde-agent`、`blueman`、`network-manager-applet`、`pavucontrol`；配套可审计优化脚本 `./tools/system_optimize.sh`（支持 `--dry-run` / `--cleanup` / `--install` / `--all`）。
+- **全栈控制中心（8 大分组 25 个设置页、75 项真实后端能力）**：全部控制能力均已接入真实底层后端（`wired=True`）。
+- **动态性能调度**：`eco / balanced / performance / gaming` 四档实时联动 `power-profiles-daemon`、Niri 动态 VRR、PipeWire 音频量子与 SwayNC 自动勿扰，内置 `DynamicModeController` 支持前景游戏/工作负载自动切换（2s 进入 / 4s 退出防抖）并与 GameMode 联动。
+- **模块化配置与样式架构**：Niri 配置拆分为 `conf/00-environment.kdl`、`01-startup.kdl`、`layout.kdl`、`animations.kdl`、`layer-rules.kdl`、`workspaces.kdl`、`windows.kdl`、`window-rules-games.kdl` 与 `conf/binds/{apps,windows,workspaces,media-system}.kdl`；主题模块拆分为 `theme_palettes.py` + `theme_renderers.py` + `appearance.py` + `application_theme.py` + `fcitx5_theme.py` + `terminal_theme.py` + `mpv_theme.py`；控制中心样式拆分为 `shell/css/{shell,navigation,cockpit,components,overlays,motion}.css`。
+- **7 层只读系统体检与事务式恢复默认**：内置只读 7 层健康检查（`system_audit.py`）与事务式「一键恢复默认配置」（`factory_defaults.py`），重置前自动生成可逆快照，提交前强制 `niri validate` 门禁，验证失败自动回滚，并默认保护 `display-settings.kdl` 与 `local.kdl`。
+- **零功能重复的推荐套件**：`software_deps.py` 强制每个推荐软件拥有唯一功能分类，提供基础套件、完整套件与可选推荐包（`scx-scheds`、`satty`、`btop`、`gpu-screen-recorder`、`tesseract-data-chi_sim`、`lsp-plugins-lv2`）。
 
 2026-11-13：完善设置草稿、通知历史搜索与安全删除、窄屏导航和日历滚动；后台读取按可见页调度，Eww 减少空闲线程；Intel i915/Xe 支持按需监控可读客户端引擎负载。见[日常操作与资源边界](docs/DAILY_USE.md)、[本轮验收](.validation/daily-improve-20261113-release/REPORT.md)。
 
-新增：内嵌应用音量、壁纸列表／大图网格、不中断播放的壁纸音量／静音，以及更大的控制中心和系统详情。安装路径、支持范围及可选播放依赖见[安装与壁纸指南](docs/INSTALL.md)。
+安装路径、支持范围及可选壁纸依赖见[安装与壁纸指南](docs/INSTALL.md)。
 
-A complete **Niri 26.04+** desktop for Arch Linux: native frosted glass, a floating status bar, a spotlight launcher, a searchable shortcut library, an AI sidebar, and a hardware-aware Control Center. Choose Chinese or English in Language & region; the interface displays one language at a time.
+A complete **Niri 26.04+** desktop configuration for Arch Linux: native frosted blur, a three-segment floating status bar with a center expandable status island, a spotlight launcher, a searchable shortcut library, an AI sidebar, and a hardware-aware Control Center. Choose Chinese or English in Language & region; the interface displays one language at a time.
 
-面向 Arch Linux 的完整 **Niri 26.04+** 桌面：原生毛玻璃、悬浮状态栏、聚焦式启动器、可搜索快捷键库、AI 侧栏，以及能识别硬件状态的控制中心。在“语言与地区”中切换中文或英文，界面一次只显示一种语言。
+面向 Arch Linux 的完整 **Niri 26.04+** 桌面配置：原生背景模糊、三段式悬浮状态栏与顶部居中可扩展状态岛、聚焦式启动器、可搜索快捷键库、AI 侧栏，以及能识别硬件状态的控制中心。在“语言与地区”中切换中文或英文，界面一次只显示一种语言。
 
 This directory contains the Niri configuration and its supporting scripts. Desktop settings use Niri's configuration and IPC, Arch packages, Linux hardware interfaces and the current PipeWire session.
 
 本目录存放 Niri 配置及配套脚本。桌面设置围绕 Niri 配置与 IPC、Arch 软件包、Linux 硬件接口及当前 PipeWire 会话实现。
 
-The visual language incorporates Material Design 3 semantic roles, container hierarchy, and the [ii layout reference](https://ii.clsty.link/en/general/showcase/). Niri's native **wallpaper blur** is real; surface elevation and tonal containers adapt across nine color palettes while honoring dynamic user appearance preferences for fonts, color, and transparency without fixed defaults. [Niri background effects](https://niri-wm.github.io/niri/Window-Effects.html) explain the efficient `xray` mode used here. Delivery status and bounded performance measurements are recorded in .validation/md3-20261028-release/DELIVERY.md.
+The visual language incorporates Material Design 3 semantic roles, container hierarchy, and the [ii layout reference](https://ii.clsty.link/en/general/showcase/). Niri's native **wallpaper blur** is real; surface elevation and tonal containers adapt across **18** themes (4 Miku skins + 14 curated dark/light palettes) while honoring dynamic user appearance preferences for fonts, color, and transparency. [Niri background effects](https://niri-wm.github.io/niri/Window-Effects.html) explain the efficient `xray` mode used here. Delivery status and bounded performance measurements are recorded in `.validation/md3-20261028-release/DELIVERY.md`.
 
-视觉规范引入 Material Design 3 语义角色、容器层级与 [ii 布局参考](https://ii.clsty.link/en/general/showcase/)。这里使用真正的 Niri **壁纸背景模糊**；表面高度与容器色调适配九套调色板，并动态遵循用户现有的字体、颜色与透明度外观偏好，而非引入固定默认。[Niri 官方说明](https://niri-wm.github.io/niri/Window-Effects.html)介绍了本项目采用的高效 `xray` 模式。交付状态与受控性能测量记录于 .validation/md3-20261028-release/DELIVERY.md。
+视觉规范引入 Material Design 3 语义角色、容器层级与 [ii 布局参考](https://ii.clsty.link/en/general/showcase/)。这里使用真正的 Niri **壁纸背景模糊**；表面高度与容器色调适配 **18** 套主题（4 套初音皮肤 + 14 套精选深浅调色板），并动态遵循用户的字体、颜色与透明度外观偏好。[Niri 官方说明](https://niri-wm.github.io/niri/Window-Effects.html)介绍了本项目采用的高效 `xray` 模式。历史交付记录见 `.validation/md3-20261028-release/DELIVERY.md`。
 
 ## Desktop controller · 桌面控制脚本
 
@@ -38,9 +49,9 @@ Choose an action in the terminal menu, or use a command below. Without a termina
 | `./control.sh check` | Full configuration and session diagnostics · 完整配置及会话自检 |
 | `./control.sh export` | Export hardware-neutral defaults into `dist/` · 在 `dist/` 导出适合分享的默认配置 |
 
-**Update uses the files already in this directory; it does not download new project releases.** It always runs `sudo pacman -Syu --needed` for the required packages, which also updates the rest of Arch. Install/repair run a full package upgrade only when dependencies need installation or reinstallation. An existing `pavucontrol-qt` satisfies the mixer requirement.
+**Update uses the files already in this directory; it does not download new project releases.** It always runs `sudo pacman -Syu --needed` for the required packages, which also updates the rest of Arch. Install/repair run a full package upgrade only when dependencies need installation or reinstallation.
 
-**更新应用的是本目录已有文件，不会自动下载项目新版本。** `update` 始终执行 `sudo pacman -Syu --needed`，包含整个 Arch 系统的软件包更新；安装/修复仅在依赖需要安装或重装时执行完整更新。已有 `pavucontrol-qt` 可满足音量混音器依赖。
+**更新应用的是本目录已有文件，不会自动下载项目新版本。** `update` 始终执行 `sudo pacman -Syu --needed`，包含整个 Arch 系统的软件包更新；安装/修复仅在依赖需要安装或重装时执行完整更新。
 
 Repair uses `pacman -Qk` to find **missing packaged files**; it is not a content-integrity or whole-system recovery tool. Affected packages are reinstalled without `--needed`, so missing files in a current-version package are restored. Source: [pacman manual](https://man.archlinux.org/man/pacman.8.en).
 
@@ -69,11 +80,13 @@ Repair restores missing managed files while preserving the original backup. Unin
 
 修复会恢复缺失的托管文件，并保留原始备份。卸载也允许已安装目标缺失，仍会恢复其原配置。若本项目源文件被删除，安装/更新/修复前需先恢复项目目录。Python 正常时先检查源文件与配置冲突，再修改软件包；Python 缺失或运行依赖损坏时先补依赖，再检查。并发管理操作通过锁阻止。
 
-Managed destinations / 管理的路径（支持 `XDG_CONFIG_HOME`）：
+Managed destinations (**7** paths, respecting `XDG_CONFIG_HOME`) / 托管部署路径（共 **7** 处，支持 `XDG_CONFIG_HOME`）：
 
 - `~/.config/niri`
+- `~/.config/systemd/user/niri.service.d/10-gpu-render-guard.conf`
 - `~/.config/systemd/user/selandia-niri.target`
 - `~/.config/systemd/user/selandia-niri@.service`
+- `~/.config/systemd/user/selandia-niri@wallpaper.service.d/10-audio-order.conf`
 - `~/.config/systemd/user/selandia-lock@.service`
 - `~/.config/xdg-desktop-portal/niri-portals.conf`
 
@@ -88,7 +101,7 @@ Managed destinations / 管理的路径（支持 `XDG_CONFIG_HOME`）：
 | **Super+I** | Toggle Control Center · 开关控制中心 |
 | **Super+A** | Toggle AI sidebar · 开关 AI 侧栏 |
 | Super+N | Notifications · 通知中心 |
-| Super+Return / T | Glass terminal · 玻璃风格终端 |
+| Super+Return / T | Alacritty terminal · 终端（Alacritty） |
 | Super+E / W / C | Files / browser / editor · 文件 / 浏览器 / 编辑器 |
 | Super+Q / L | Close window / lock · 关闭窗口 / 锁屏 |
 | Super+Tab | Workspace overview · 工作区总览 |
@@ -107,11 +120,15 @@ Managed destinations / 管理的路径（支持 `XDG_CONFIG_HOME`）：
 | Super+Alt+Space | Toggle floating · 切换浮动 |
 | Super+Shift+Space | Focus floating / tiled layer · 切换浮动 / 平铺焦点 |
 | Super+V / Shift+V | Clipboard / confirm clear · 剪贴板 / 确认清空 |
-| Super+Shift+S | Interactive screenshot · 交互截图 |
+| Super+Shift+S | Interactive screenshot (Niri native) · Niri 原生交互截图（选区/窗口/屏幕） |
+| Super+Shift+C | Native color picker (Niri IPC) · Niri 原生屏幕取色 |
+| Super+Ctrl+Shift+W / M / X | Dynamic screencast target: window / monitor / clear · 动态投屏目标：当前窗口 / 显示器 / 清空 |
 | Print / Ctrl+Print / Alt+Print | Screen to clipboard / save screen / save window · 屏幕至剪贴板 / 保存屏幕 / 保存窗口 |
 | Super+Ctrl+I | Keep awake · 保持唤醒 |
 | 电源键短按 / Super+Ctrl+F12 | 请求恢复显示输出，锁屏时也可使用；不是系统挂起后的硬件唤醒保证 |
 | Super+Ctrl+T | Wallpaper picker · 壁纸选择 |
+| Super+Ctrl+P | Cycle performance mode · 快捷切换性能模式（节能/平衡/性能/游戏） |
+| Super+Ctrl+Shift+P | Toggle auto Work ↔ Gaming mode · 切换自动场景性能调度（工作/娱乐动态切换） |
 | Super+Ctrl+R | Validate and reload desktop · 校验并重载桌面 |
 | Brightness up / down | Adjust the focused display's hardware brightness · 调整当前聚焦屏幕的硬件亮度 |
 | Super+J | Show / hide bar · 显示 / 隐藏状态栏 |
@@ -119,50 +136,57 @@ Managed destinations / 管理的路径（支持 `XDG_CONFIG_HOME`）：
 | Super+Shift+/ | Native shortcut overlay · 原生快捷键提示 |
 | Super+Shift+Escape | Niri exit confirmation · Niri 退出确认 |
 
-The shortcut library reads `conf/binds.kdl` and `conf/local.kdl` when opened, including aliases hidden from Niri's native overlay. Search by key, English/Chinese action, or category. Escape or the same shortcut closes a panel. Mouse move/resize gestures are included. Additional custom include files must be merged into `binds.kdl` or documented separately.
+The shortcut library recursively reads `conf/binds.kdl` (including `conf/binds/*.kdl`) and `conf/local.kdl` when opened, including aliases hidden from Niri's native overlay. Search by key, English/Chinese action, or category. Escape or the same shortcut closes a panel. Mouse move/resize gestures are included.
 
-快捷键库每次打开时读取 `conf/binds.kdl` 和 `conf/local.kdl`，包含原生提示隐藏的别名。可按按键、中英文操作或分类搜索。按 Escape 或再次按面板快捷键可关闭。也包含鼠标移动/缩放手势；额外的自定义 include 文件需并入 `binds.kdl` 或另行记录。
+快捷键库每次打开时递归读取 `conf/binds.kdl`（含 `conf/binds/*.kdl`）与 `conf/local.kdl`，包含原生提示隐藏的别名。可按按键、中英文操作或分类搜索。按 Escape 或再次按面板快捷键可关闭。也包含鼠标移动/缩放手势。
 
 ## 桌面设置
 
-**Super+I** 或状态栏齿轮在当前屏幕中央打开桌面设置；AI 侧栏固定在屏幕左侧。左侧为可搜索的分类导航，右侧显示详细设置；窗口按当前屏幕可用逻辑尺寸调整，最大 **1600×1120 个逻辑像素**，窄屏使用上下导航。总览保留音乐、网络、音量、亮度等快捷操作，其余设置分成 17 类（共 18 页）。点击别的应用即可继续工作，设置窗口可以保持打开。导航和内容使用预留空间的细滚动条，悬停不会放大或遮住选项。
+**Super+I** 或状态栏齿轮在当前屏幕中央打开桌面设置；AI 侧栏固定在屏幕左侧。左侧为可搜索的 8 大分组分类导航，右侧显示详细设置与顶栏级性能档位切换器；窗口按当前屏幕可用逻辑尺寸调整，最大 **1600×1120 个逻辑像素**，窄屏使用上下导航。总览页保留性能模式、音乐、网络、音量、亮度等快捷操作，完整控制中心覆盖 **8 大分组共 25 个设置页**，自动检测系统已装软件包，仅在对应功能缺少依赖包时就地提示并提供一键安装按钮。点击别的应用即可继续工作，设置窗口可以保持打开。导航和内容使用预留空间的细滚动条，悬停不会放大或遮住选项。
 
 分类与搜索借鉴 [KDE 系统设置](https://docs.kde.org/trunk_kf6/en/systemsettings/systemsettings/general.html)，总览保留 [Apple 控制中心](https://support.apple.com/en-in/guide/mac-help/mchl50f94f8f/26/mac/26)、[GNOME Quick Settings](https://gjs.guide/extensions/topics/quick-settings.html) 和 [Noctalia](https://docs.noctalia.dev/noctalia/control-center/) 中清楚区分开关与详细设置的做法。本项目仍使用原生 GTK，并围绕 Niri、Arch、当前硬件与服务实现。
 
-面板有 180 ms 淡入淡出、页面交叉渐变和展开动画；**外观 → 减少动态效果**可关闭动效，也遵循 GTK 辅助功能设置。**Ctrl+F** 搜索设置，中英文关键词都可搜索；**Ctrl+1…9** 选择前九类，**Ctrl+Tab / Ctrl+Shift+Tab** 循环切页，**Tab / Shift+Tab** 移动焦点。按 **F1** 或点击标题栏的 **? 帮助按钮**打开键盘说明。**Esc** 先处理弹出内容或清空搜索，再返回总览、收起更多控制、关闭窗口。
+面板有 180 ms 淡入淡出、页面交叉渐变和展开动画；**外观与主题 → 减少动态效果**可关闭动效，也遵循 GTK 辅助功能设置。**Ctrl+F** / **Ctrl+K** 搜索设置与快捷动作，中英文关键词都可搜索；**Ctrl+1…9** 选择前九类，**Alt+1…8** 直达分组，**Ctrl+Tab / Ctrl+Shift+Tab** 循环切页，**Tab / Shift+Tab** 移动焦点。按 **F1** 或点击标题栏的 **? 帮助按钮**打开键盘说明。**Esc** 先处理弹出内容或清空搜索，再返回总览、收起更多控制、关闭窗口。
 
 滚轮经过未展开的下拉框、数值框或滑块时只滚动页面，聚焦也不会改变这一规则。滑块使用拖动或方向键调节；下拉列表展开后可正常滚动选项。设备、配置、默认应用等选择项需点击相应的**应用**按钮才生效。正在异步读取或保存的设置表单会暂时禁用，避免迟到的读取结果覆盖新输入。
 
 | 分类 | 功能 |
 | --- | --- |
-| 总览 | 无线与蓝牙开关、勿扰、保持唤醒、指定播放器、输入/输出音量、硬件亮度与实时概览脉冲 |
-| 网络 | 内嵌 Wi-Fi 扫描/连接/忘记、个人热点开关、活动接口 IP/网关/DNS 与已保存连接管理 |
-| 蓝牙 | 纯 BlueZ D-Bus 适配器控制、发现扫描、配对/信任/连接/电量显示与开机自动启用策略 |
-| 屏幕与夜览 | 拖拽式多屏排列画布、分辨率/刷新率/缩放/旋转/VRR、限时预览回滚、硬件亮度与护眼夜览 |
-| 声音 | 输入/输出设备、0–150% 音量增益、端口与声卡配置、单应用流路由与高级混音器 |
-| 键盘与鼠标 | 键盘布局/变体/选项、重复速率、输入法测试区、鼠标与触摸板速度、自然滚动与轻触点击 |
-| 存储与外设 | 磁盘/分区容量与挂载安全弹出、USB/PCI 硬件拓扑列表与打印机状态 |
-| 外观与护眼 | 星辉双子等 14 套配色卡片网格、深浅模式、护眼色温档位、4 款 Gemini 看板娘皮肤与透明度 |
-| 壁纸 | 图片与 Wallpaper Engine 项目扫描、双击应用、视频/场景后端、播放列表与 LRU 缩略图缓存 |
-| 窗口与工作区 | 间距、默认列宽、居中、边框/焦点环、鼠标焦点、工作区切换行为、光标大小 |
-| 监控与进程 | CPU/内存/GPU/网速实时趋势折线、传感器列表与交互式进程搜索/结束管理器 |
-| 系统服务 | Systemd 用户与系统单元状态/启停/开机自启、桌面核心服务持久化开关与剪贴板清空 |
-| 系统日志 | 内嵌 `journalctl` 服务/错误级别筛选、关键词过滤与一键复制诊断报告 |
-| 软件与容器 | Arch `pacman`/`paru` 更新预览、孤包与缓存清理、Docker 容器启停及系统修复自检 |
-| 安全与账户 | UFW 防火墙开关与端口规则增删、当前账户/权限组/主机名与安全工具状态 |
-| 电源与锁屏 | 自动锁屏/息屏/睡眠定时、内嵌保持唤醒与电池状态、立即锁屏及安全确认电源菜单 |
-| 通知 | 勿扰切换、历史通知搜索与上限/过期清理、安全清空记录与系统通知服务配置 |
-| 偏好与启动 | 统一标签页管理默认应用、语言与地区、日期/时区/NTP 同步与开机自启动项 |
+| 系统概览 | 性能模式切换、无线与蓝牙开关、勿扰、保持唤醒、护眼开关、媒体控制、音量/亮度与实时监控 |
+| 性能与调优 | 节能/平衡/高性能/游戏四档实时联动（PPD/VRR/PipeWire/DND）、自动游戏切换、CPU 频率与 sched_ext、GPU 传感器与 ZRAM/EarlyOOM |
+| 游戏与兼容层 | MangoHud 帧率叠加、Gamescope 缩放、GameMode、Steam/Proton 启动器、游戏窗口规则与 Waydroid |
+| 网络、VPN 与代理 | 内嵌 Wi-Fi 扫描/连接/忘记、个人热点、活动与已保存连接、Tailscale 组网、会话代理与 DNS/IPv6 |
+| 蓝牙设备 | 纯 BlueZ D-Bus 适配器开关、已配对设备、附近设备扫描、可见性与开机自动启用策略 |
+| 远程、串流与同步 | Sunshine 串流、OpenSSH 远程登录、Syncthing 同步、Rclone 网盘、Scrcpy 安卓投屏与 ADB |
+| 显示与护眼 | 拖拽式多屏排列画布、分辨率/刷新率/缩放/旋转/VRR、限时预览回滚、夜间色温与外接显示器 DDC/CI 亮度 |
+| 声音与音频 | 原生 PipeWire 输入/输出设备、单应用流路由与音量、端口/声卡配置、采样率与低延迟缓冲、EasyEffects 音频处理 |
+| 键盘、鼠标与输入 | Fcitx5+Rime 输入法测试与配置、XKB 键盘布局与重复速率、鼠标指针与触控板设置 |
+| 存储、硬件与打印 | 磁盘与分区挂载弹出、SSD 定时 TRIM、S.M.A.R.T. 健康、LVFS 固件、USB/PCI 总线与 CUPS 打印 |
+| 外观与主题 | 18 套深浅配色（4 套初音皮肤 + 14 套精选调色板）、侧栏立绘、护眼色温、字体/图标/光标/圆角、透明度与跨生态同步（Alacritty/Fish/Bash/btop/cava/Fcitx5+Rime/GTK/Qt/mpv） |
+| 壁纸管理 | 静态图片（swaybg）、视频（mpvpaper）、Wallpaper Engine 场景扫描与播放列表、淡入转场与缩略图缓存 |
+| 桌面、窗口与顶栏 | Niri 平铺布局间距/聚焦环/边框/光标、顶栏与居中状态岛时钟模块显隐、动画与窗口规则 |
+| 截图、录屏与剪贴板 | Niri 原生截图与取色器、Satty 标注、Tesseract 离线 OCR、VA-API 硬件录屏与即时回放、剪贴板隐私与历史上限 |
+| 系统监控与进程 | CPU/内存/GPU/网速实时监控、温度传感器、交互式进程管理、监听端口与可复制系统规格 |
+| 系统服务与定时任务 | 桌面托管服务开关、systemd 用户与系统单元状态/启停/自启、定时任务与开机耗时分析 |
+| 日志与故障诊断 | 内嵌 `journalctl` 服务/级别筛选、内核 `dmesg` 环形缓冲、崩溃转储与诊断日志导出 |
+| 软件包、套件与容器 | 零重复功能推荐套件（基础/完整/扩展）、Arch 更新、缓存与冗余清理、Docker/Podman/Distrobox |
+| 快照、备份与引导 | 事务式「一键恢复默认配置」（自动快照与回滚）、7 层只读系统检查、Snapper Btrfs 快照、配置导出、Restic 与内核管理 |
+| 配置文件管理 | 分类查看、对比差异、校验、编辑、备份与重载 17 份 Niri KDL、7 份桌面配置与 11 份 `/etc` 系统配置（Polkit 白名单安全写回） |
+| 虚拟化与本地 AI | KVM/QEMU 与 libvirt 虚拟机、本地 Ollama 模型引擎管理与 Bubblewrap 应用沙盒 |
+| 安全、防火墙与隐私 | UFW 防火墙开关与端口规则、麦克风硬件隐私开关及账户、权限组、主机名与密钥环 |
+| 电源、锁屏与休眠 | 自动锁屏/息屏/休眠定时、保持唤醒抑制锁、SwayLock 锁屏设置与安全确认电源菜单 |
+| 通知与勿扰 | 勿扰与专注模式预设、历史通知检索与清理、单应用通知规则与弹窗位置/时长定制 |
+| 偏好与地区 | 默认应用、界面与会话语言地区、日期时间与农历显示、开机自启管理 |
 
 键盘、鼠标和窗口设置写入 `niri/conf/desktop-settings.kdl`，先校验完整 Niri 配置再保存。该文件最后加载，以覆盖对应的普通输入和布局值；屏幕规则则使用首个匹配项，因此 `display-settings.kdl` 仍最先加载。手动改过的托管配置会提示冲突；控制中心不会覆盖它。
 
 默认应用直接修改 MIME 关联；定时电源设置生成 `niri/swayidle/managed.conf`，保留原始 `swayidle/config`。`0` 分钟表示关闭对应计时器；自动睡眠要求先锁屏。保持唤醒期间保存新计时不会擅自恢复计时服务。启动项写入当前用户的 `autostart/selandia-niri-*.desktop`，仅针对 Niri；本页仅修改自己创建的项目，移除前需在该条目上二次确认，且只删除本页创建的文件。“已有自启动项”另外展示用户及系统的有效 XDG 自启动配置、启用状态与文件来源，用户同名覆盖优先；不修改这些原始文件。服务开关使用本配置的用户服务，停用后主题重载不会再次启动它。新增自启动项及服务屏蔽记录原状态，卸载时恢复；之后手工修改的条目及旧版本没有原状态记录的条目保留，并在卸载预览中列出。
 
-蓝牙的**当前开关**位于总览，**开机自动启用**位于网络与蓝牙。后者修改 BlueZ 的系统策略，需要管理员认证；关闭后避免 BlueZ 在开机时主动开启适配器。该操作保留当前连接状态，重启后生效；要立即关闭蓝牙，使用总览开关。
+蓝牙的**当前开关**位于系统概览，**开机自动启用**位于蓝牙设备。后者修改 BlueZ 的系统策略，需要管理员认证；关闭后避免 BlueZ 在开机时主动开启适配器。该操作保留当前连接状态，重启后生效；要立即关闭蓝牙，使用总览开关。
 
 启动策略写入 `/etc/bluetooth/main.conf`，原文件保留带时间戳的 `.selandia-*` 备份。卸载桌面配置不会撤销你明确选择的系统蓝牙策略；可以在卸载前通过该开关重新调整。
 
-打印机、分区管理、防火墙、完整账户管理、蓝牙配对，以及新建 Wi-Fi/VPN 或详细 IP/DNS 配置仍由独立专用工具处理。界面会说明这些入口会另开窗口，仅在工具及对应模块存在时启用；缺少可安装工具时提供安装按钮。不会将 KWin 的屏幕、快捷键或桌面设置冒充 Niri 设置，也不会承诺覆盖所有 Plasma 设置功能。
+Wi-Fi、VPN、蓝牙配对、防火墙及音频路由均已内置于控制中心原生页面；分区管理（GNOME Disks）、打印机（system-config-printer）、密钥环（Seahorse）与 Fcitx 5 详细配置等专用工具在需要时以独立窗口打开，缺少工具时就地提供一键安装按钮。不会将 KWin 的屏幕、快捷键或桌面设置冒充 Niri 设置。
 
 ### 语言切换
 
@@ -182,9 +206,9 @@ The status bar shows CPU/RAM percentages and live download/upload speeds, sample
 
 状态栏每 **2 秒**显示 CPU/内存占用和实时上下行速率；驱动支持时同时显示 GPU 占用。悬停可查看磁盘、交换空间、负载、温度和运行时间；系统页提供详细仪表及完整传感器列表。系统页网速跟踪一个活动/默认路由接口，避免桥接或 VPN 流量重复计算。CPU/网速需采样两次；`—` 表示采样中或不可用。AMD sysfs 和可选 NVIDIA 工具支持 GPU 占用；Intel 驱动未提供普通用户可读计数器时显示不可用。不安装额外监控守护进程或需提权的 GPU 分析器。
 
-Sound uses PipeWire's PulseAudio interface through `pactl` (`libpulse`). Device selection is staged; click **Use device** or **Apply port** to confirm. Browsing with arrow keys does not change routing; **Route active apps here** explicitly moves existing playback/recording streams. Profiles require **Apply profile** and may change which devices exist; Off disables that card. Unavailable ports/profiles are excluded. **App volumes** embeds live playback/recording sliders and mute buttons. **Advanced mixer** opens `pavucontrol-qt` or `pavucontrol` for additional routing and channel controls. Normal panel sliders use 0–100%; changing a hardware profile or unplugging a device refreshes the list. No microphone recording is performed by monitoring. Command reference: [pactl manual](https://man.archlinux.org/man/pactl.1.en).
+Sound uses PipeWire's PulseAudio interface through `pactl` (`libpulse`). Device selection is staged; click **Use device** or **Apply port** to confirm. Browsing with arrow keys does not change routing; **Route active apps here** explicitly moves existing playback/recording streams. Profiles require **Apply profile** and may change which devices exist; Off disables that card. Unavailable ports/profiles are excluded. **App volumes** embeds live playback/recording sliders and mute buttons, alongside 0–150% gain, PipeWire quantum/sample-rate tuning, and EasyEffects DSP integration. Changing a hardware profile or unplugging a device refreshes the list. No microphone recording is performed by monitoring. Command reference: [pactl manual](https://man.archlinux.org/man/pactl.1.en).
 
-声音通过 `pactl`（`libpulse`）连接 PipeWire 的 PulseAudio 接口。选择设备或端口后需点击**设为默认**或**应用接口**，方向键浏览不会改变音频路由；**将运行中的应用切换至此**会明确迁移现有播放/录音流。配置档案需点击**应用设备配置**，切换后设备列表可能变化；Off 会关闭该声卡。不可用的端口和配置不提供选择。**应用音量**在声音页内嵌播放／录音流滑块及静音按钮；**高级混音器**打开 `pavucontrol-qt` 或 `pavucontrol`，用于更多路由和声道调整。面板滑块范围为 0–100%；硬件配置或设备插拔后列表会刷新。监控本身不录制麦克风。
+声音通过 `pactl`（`libpulse`）连接 PipeWire 的 PulseAudio 接口。选择设备或端口后需点击**设为默认**或**应用接口**，方向键浏览不会改变音频路由；**将运行中的应用切换至此**会明确迁移现有播放/录音流。配置档案需点击**应用设备配置**，切换后设备列表可能变化；Off 会关闭该声卡。不可用的端口和配置不提供选择。**应用音量**在声音页内嵌播放／录音流滑块、静音按钮与 0–150% 增益，并内置 PipeWire 量子/采样率与 EasyEffects DSP 控制；不再依赖外置混音器。硬件配置或设备插拔后列表会刷新。监控本身不录制麦克风。
 
 The normal audio list hides disconnected, virtual, monitor and unused raw Pro Audio channels. Default devices and active non-monitor routes remain visible; “Suspended” alone never means disconnected. **Show all audio channels** exposes the full inventory with labels. **Use desktop profile** offers a real available non-Pro profile for the selected card; applying it is explicit and can change its devices. Opening the panel never switches profiles automatically. Refreshes retain selection, keyboard focus and open menus.
 
@@ -194,11 +218,11 @@ The normal audio list hides disconnected, virtual, monitor and unused raw Pro Au
 
 **屏幕**页直接修改 Niri 配置。选择已连接屏幕及其报告的模式，或输入 `1920x1080@60`（也支持 `1920*1080@60Hz`），再将**缩放**设置为 `100%`。刷新率需匹配显示器报告的模式，例如列表仅有 `59.94` 时请选择该值。位置、旋转和硬件支持的可变刷新率也可在此设置。点击**测试并应用**，在 15 秒内点击**保留设置**；点击**恢复原设置**或超时会恢复原配置。独立后台计时器确保面板关闭或退出后，仍会在超时时自动恢复。
 
-The page writes `niri/conf/display-settings.kdl`, validates the complete Niri configuration, and reloads it. Saved preferences live in `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/display/`. Niri uses the **first matching output rule**, so this generated file is included before `conf/outputs.kdl` and the existing `monitor.kdl`. Hand-edited generated settings are preserved and reported as a conflict.
+The page writes `niri/conf/display-settings.kdl`, validates the complete Niri configuration, and reloads it. Saved preferences live in `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/display/`. Niri uses the **first matching output rule**, so this generated file is included before the personal fallback `monitor.kdl`. Hand-edited generated settings are preserved and reported as a conflict.
 
-屏幕页写入 `niri/conf/display-settings.kdl`，校验完整 Niri 配置后重载。偏好记录位于 `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/display/`。Niri 采用**首个匹配的屏幕规则**，因此生成文件在 `conf/outputs.kdl` 和已有 `monitor.kdl` 之前加载。手动修改生成文件后，面板会保留改动并提示冲突。
+屏幕页写入 `niri/conf/display-settings.kdl`，校验完整 Niri 配置后重载。偏好记录位于 `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/display/`。Niri 采用**首个匹配的屏幕规则**，因此生成文件在个人回退文件 `monitor.kdl` 之前加载。手动修改生成文件后，面板会保留改动并提示冲突。
 
-**Interface size has one unit.** The interface font size is a logical pixel value: panel, bar and notification CSS use it directly, GTK/Qt/KDE and the GNOME font name receive the matching point size (16 px → 12 pt at 96 DPI), Fuzzel is pinned with Fontconfig `pixelsize` so no DPI is applied twice, and the terminal keeps its own independent point size. Applying appearance therefore changes GTK/Qt application text to the size the interface actually shows.
+**Interface size has one unit.** The interface font size is a logical pixel value: panel, bar, Anyrun and notification CSS use it directly, GTK/Qt/KDE and the GNOME font name receive the matching point size (16 px → 12 pt at 96 DPI), and Alacritty keeps its own independent point size. Applying appearance therefore changes GTK/Qt application text to the size the interface actually shows.
 
 **The status bar adapts to the output.** The Eww bar (`niri/shell/bar_backend.py` and `niri/shell/island.py`) adapts its geometry and wide/compact layout to the connected output width and interface font size using Pango glyph metrics, verified against real surfaces by `tools/smoke.py --bar-island-probe-only`. Compact mode keeps the launcher, workspaces, focused app pill, sound, notifications and control centre, while moving extended telemetry into hover tooltips. Bounded pill widths stop changing network rates or long titles from pushing right-hand modules off the output, and Niri IPC event streams keep workspace and focused-app state in sync without polling.
 
@@ -210,13 +234,13 @@ Maintenance buttons launch the existing controller in a terminal that stays open
 
 维护按钮在终端打开现有控制脚本，并保留窗口供查看结果。**系统更新执行完整 Arch 升级，由 pacman 显示事务供确认**。打开控制中心不会自动更新软件包。
 
-The Eww bar uses three bounded layer surfaces and one glass pill per component. Panels, calendar, notifications, launcher and AI share the appearance generator. Nine palettes offer light/dark modes. Surface opacity is adjustable from 20–100%; below 40%, crisp text outlines preserve contrast. Click the right-hand clock to open the calendar.
+The Eww bar uses three bounded layer surfaces and one pill per component. Panels, calendar, notifications, launcher and AI share the appearance generator. **18** themes (4 Miku skins + 14 curated dark/light palettes) offer light/dark modes. Surface opacity is adjustable from 20–100%; below 40%, crisp text outlines preserve contrast. Click the **center expandable status island clock** to open the calendar.
 
-Eww 顶栏使用三个有界图层，各组件独立成胶囊；面板、日历、通知、启动器与 AI 共用外观生成器。九套配色支持深浅模式，不透明度可调 20%–100%，低于 40% 使用清晰描边提高对比度。点击右侧时间打开日历。
+Eww 顶栏使用三个有界图层，各组件独立成胶囊；面板、日历、通知、启动器与 AI 共用外观生成器。**18** 套配色（4 套初音皮肤 + 14 套精选调色板）支持深浅模式，不透明度可调 20%–100%，低于 40% 使用清晰描边提高对比度。点击**顶部居中可扩展状态岛中的时钟**打开日历。
 
-Appearance applies consistently to Niri's accent colors, panels, bar, launcher, notifications, Alacritty and lock screen. Click **Apply** to save; **Defaults** restores the bundled design. The font dialog has contrasting backgrounds, selection states and visible confirmation buttons. Generated files are in `niri/theme/`; preferences are in `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/appearance.json`. Install/update/repair restore saved preferences before validation. Dark and light modes also synchronize GTK/portal preferences, standalone qt6ct settings and KDE application Breeze colors, fonts and icons. Qt 6 uses qt6ct without requiring the Plasma desktop. Original application settings are journaled in `application-theme.json` next to the appearance preferences and restored on uninstall, preserving later user edits. Recognized old Matugen overrides and Plasma-generated Breeze palette imports are backed up and disabled; unrelated custom CSS and colors.css files are preserved. New terminals use the changed font; reopen any already-open AI/shortcut panels to reload their style. If a saved font is not installed, the chooser selects an available fallback.
+Appearance applies consistently across Niri's accent colors, panels, bar, launcher, notifications, lock screen, and the unified dynamic ecosystem targets (**Alacritty**, **Fish**, **Bash**, **btop**, **cava**, **Fcitx5+Rime**, **GTK 3/4**, **Qt 6/KDE**, and **mpv**). Click **Apply** to save; **Defaults** restores the bundled design. The font dialog has contrasting backgrounds, selection states and visible confirmation buttons. Generated desktop files live in `niri/theme/`; preferences live in `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/appearance.json`. Install/update/repair restore saved preferences before validation. Qt 6 uses standalone `qt6ct` without requiring the Plasma desktop. Original user settings for synchronized apps are journaled in 0600 files (`application-theme.json`, `fcitx5-theme.json`, `terminal-theme.json`, `mpv-theme.json`) and restored on uninstall, preserving later user edits. Recognized old Matugen overrides and Plasma-generated Breeze palette imports are backed up and disabled; unrelated custom CSS and `colors.css` files are preserved. New terminals pick up updated fonts and shell themes automatically; reopen any already-open AI/shortcut panels to reload their style. If a saved font is not installed, the chooser selects an available fallback.
 
-外观设置统一应用于 Niri 强调色、面板、状态栏、启动器、通知、Alacritty 和锁屏。点击**应用设置**保存，**恢复默认**还原内置设计。字体对话框区分背景、选中项与确认按钮，便于识别和操作。生成文件位于 `niri/theme/`，偏好保存在 `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/appearance.json`。安装/更新/修复先在临时副本恢复已保存偏好并校验，成功后提交。深色与浅色模式同时同步 GTK/portal 偏好，以及 qt6ct 和 KDE 应用的 Breeze 配色、字体和图标。Qt 6 使用独立的 qt6ct 平台插件，不依赖 Plasma 桌面；安装/修复不会引入 plasma-integration。原应用设置备份在外观偏好旁的 `application-theme.json`，卸载时恢复，并保留后续手工修改。能明确识别的旧 Matugen 配色覆盖与 Plasma 生成的 Breeze 配色导入会备份并停用，避免浅色应用继续使用旧深色配色；其他自定义 CSS 和 colors.css 文件保持原样。已有终端需重新打开；已打开的 AI/快捷键面板也需重新打开以加载新样式。保存的字体未安装时，选择器会回退至可用字体。
+外观设置统一应用于 Niri 强调色、控制中心、状态栏、启动器、通知、锁屏以及跨生态同步目标（**Alacritty、Fish、Bash、btop、cava、Fcitx5+Rime、GTK 3/4、Qt 6/KDE、mpv**）。点击**应用设置**保存，**恢复默认**还原内置设计。字体对话框区分背景、选中项与确认按钮，便于识别和操作。桌面生成文件位于 `niri/theme/`，偏好保存在 `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/appearance.json`。安装/更新/修复先在临时副本恢复已保存偏好并校验，成功后提交。Qt 6 使用独立的 `qt6ct` 平台插件，不依赖 Plasma 桌面。同步应用的原设置记录在状态目录的 0600 日志文件（`application-theme.json`、`fcitx5-theme.json`、`terminal-theme.json`、`mpv-theme.json`）中，卸载时恢复并保留后续手工修改。能明确识别的旧 Matugen 配色覆盖与 Plasma 生成的 Breeze 配色导入会备份并停用，其他自定义 CSS 和 `colors.css` 文件保持原样。新终端会自动加载更新后的字体与 Shell 配色；已打开的 AI/快捷键面板需重新打开以加载新样式。保存的字体未安装时，选择器会回退至可用字体。
 
 Theme application reloads notification CSS and restarts the managed Eww service. Reloads are serialized with theme writes and validate CSS first; stopped or failed services can recover through Super+Ctrl+R. Niri remains running.
 
@@ -307,46 +331,46 @@ Profiles and conversations are stored locally with mode 0600 in `${XDG_STATE_HOM
 
 | File · 文件 | Purpose · 内容 |
 | --- | --- |
-| `niri/conf/appearance.kdl` | Blur, gradients, spacing, animation · 模糊、渐变、间距、动画 |
-| `niri/conf/outputs.kdl` | Displays, scale, mode · 显示器、缩放、模式 |
-| `niri/conf/display-settings.kdl` | Screen page's generated output rules, loaded first · 屏幕页生成并优先加载的输出配置 |
-| `niri/conf/desktop-settings.kdl` | 控制中心生成的输入及布局配置，最后加载 |
-| `niri/conf/language.kdl` | 当前用户会话语言配置，最后加载 |
-| `niri/shell/system_settings.py`, `system_controls.py` | 默认应用、电源、时间、服务、启动项和网络设置 |
-| `niri/shell/power_menu.py` | Native power submenu: fixed actions, confirmed endings, no search field · 原生电源子菜单：固定操作、二次确认、无搜索框 |
-| `niri/shell/language_settings.py`, `language_controls.py`, `i18n.py` | 语言范围、恢复记录及单语言标签 |
-| `niri/shell/settings_navigation.py`, `scroll_guard.py` | 分类搜索与滚轮防误操作 |
-| `niri/shell/ui_assets.py` | 生成单语言状态栏及通知标签，保留命令和格式占位符 |
+| `niri/config.kdl` | Modular Niri 26.04+ entry manifest · 模块化 Niri 配置入口 |
+| `niri/conf/00-environment.kdl`, `01-startup.kdl` | Session environment, Fcitx5/Wayland hints & startup · 会话环境、输入法变量与启动项 |
+| `niri/conf/appearance.kdl`, `layout.kdl`, `animations.kdl`, `layer-rules.kdl` | Modular layout, blur, animations & layer rules · 模块化布局、模糊、动画与图层规则 |
+| `niri/conf/workspaces.kdl`, `windows.kdl`, `window-rules-games.kdl` | Dynamic workspaces, application & gaming window rules · 动态工作区、常规与游戏窗口规则 |
+| `niri/conf/display-settings.kdl`, `niri/monitor.kdl` | Generated display rules (loaded first) & personal fallback · 屏幕页生成的优先输出规则与本机静态回退 |
+| `niri/conf/desktop-settings.kdl`, `language.kdl` | Control Center managed desktop & user locale overrides · 控制中心托管的输入/布局与用户语言覆盖 |
 | `niri/conf/input.kdl` | Keyboard, pointer, touchpad · 键盘、鼠标、触摸板 |
-| `niri/conf/binds.kdl` | Shortcuts and guide source · 快捷键及指南来源 |
-| `niri/conf/local.kdl` | Personal overrides · 个人覆盖项 |
-| `niri/eww/`, `niri/anyrun/`, `niri/swaync/` | Eww bar, Anyrun launcher, notifications · 顶栏、启动器、通知 |
-| `niri/shell/style.css`, `panel.py` | Native panel style and behavior · 原生面板样式和功能 |
-| `niri/shell/metrics.py`, `audio_backend.py` | Read-only system metrics and audio device control · 系统监控与声音设备控制 |
-| `niri/shell/display_backend.py`, `display_controls.py`, `brightness.py` | Native display configuration, timed rollback and hardware brightness · 原生屏幕配置、限时回滚与硬件亮度 |
-| `niri/shell/control_center.css`, `quick_controls.py`, `media_controls.py` | Compact overview and media widgets · 紧凑总览及音乐控件 |
-| `niri/shell/media_backend.py` | Selected-player MPRIS controls · 明确音源的 MPRIS 音乐控制 |
-| `niri/shell/appearance.py`, `niri/theme/` | Appearance generator and generated component settings · 外观生成器及组件生成配置 |
-| `niri/shell/wallpaper.py`, `wallpaper_controls.py` | Local Wallpaper Engine library, optional playback and wallpaper colors · 本地 Wallpaper Engine 资源库、可选动态播放与壁纸取色 |
-| `tools/export_config.py`, `docs/INSTALL.md` | Portable share package and installation paths · 可分享配置包及安装路径指南 |
-| `niri/shell/reload_components.py` | Serialized component hot reload and service recovery · 组件串行热重载及服务恢复 |
-| `niri/theme/alacritty.toml` | Alacritty terminal theme · 终端主题 |
-| `niri/assets/selandia-glass.svg` | Original wallpaper · 原创壁纸 |
-| `niri/scripts/desktop` | Applications and actions · 应用选择与操作 |
+| `niri/conf/binds.kdl`, `niri/conf/binds/*.kdl` | Modular keybindings (`apps`, `windows`, `workspaces`, `media-system`) · 分模块快捷键与指南来源 |
+| `niri/conf/local.kdl` | Machine-local overrides & GPU render guard · 本机覆盖项与主渲染节点守护 |
+| `niri/shell/css/*.css`, `control_center.css`, `style.css` | Modular Control Center & overlay stylesheets (6 CSS modules) · 模块化控制中心与浮层样式 |
+| `niri/shell/theme_palettes.py`, `theme_renderers.py`, `appearance.py` | 18-theme palette system & desktop component renderers · 18 套主题色板与桌面组件渲染器 |
+| `niri/shell/application_theme.py`, `fcitx5_theme.py`, `terminal_theme.py`, `mpv_theme.py` | Dynamic ecosystem theming (GTK3/4, Qt6/KDE, Fcitx5+Rime, Fish, Bash, btop, cava, mpv) · 跨生态动态应用主题同步 |
+| `niri/shell/config_files_backend.py`, `panel_configs.py` | Built-in Niri/desktop/system config editor with validation & undo · 内置配置文件校验、备份与热重载管理器 |
+| `niri/shell/system_settings.py`, `system_controls.py` | Default apps, power, time, services, startup & network · 默认应用、电源、时间、服务、启动项和网络设置 |
+| `niri/shell/power_menu.py`, `clipboard_menu.py`, `polkit_agent.py` | Native GTK3 overlays (power, visual clipboard, Polkit) · 原生 GTK3 浮层（电源菜单、剪贴板历史、Polkit 鉴权） |
+| `niri/shell/language_settings.py`, `language_controls.py`, `i18n.py` | Language scope, restoration journal & single-language UI · 语言范围、恢复记录及单语言标签 |
+| `niri/shell/settings_navigation.py`, `navigation_catalog.py`, `scroll_guard.py` | 25-page categorized search navigation & scroll guard · 25 页分类搜索导航与滚轮防误操作 |
+| `niri/shell/ui_assets.py` | Single-language bar & notification labels · 生成单语言状态栏及通知标签 |
+| `niri/eww/`, `niri/anyrun/`, `niri/swaync/` | Eww bar & center status island, Anyrun launcher, SwayNC · 顶栏与居中状态岛、启动器、通知 |
+| `niri/shell/metrics.py`, `audio_backend.py` | Read-only system metrics & PipeWire audio backend · 系统监控与 PipeWire 音频后端 |
+| `niri/shell/display_backend.py`, `display_controls.py`, `brightness.py` | Native display layout, timed rollback & DDC/backlight brightness · 原生屏幕配置、限时回滚与硬件亮度 |
+| `niri/shell/wallpaper.py`, `wallpaper_controls.py` | Local Wallpaper Engine library, playback, playlists & color sync · 本地 Wallpaper Engine 资源库、播放集与壁纸取色 |
+| `tools/export_config.py`, `docs/INSTALL.md` | Portable share package & installation guide · 可分享配置包及安装路径指南 |
+| `niri/shell/reload_components.py` | Serialized component hot reload & service recovery · 组件串行热重载及服务恢复 |
+| `niri/theme/alacritty.toml` | Generated Alacritty terminal theme · 生成的 Alacritty 终端主题 |
+| `niri/scripts/desktop` | Unified desktop launcher & action dispatcher · 应用启动与桌面操作分发脚本 |
 
-The existing P275MV PLUS 4K / 1.5× default remains in `outputs.kdl`; settings saved by **Control Center → Screen** take precedence. Other displays use automatic selection until configured. Keep personal static defaults in `outputs.kdl` or `monitor.kdl`, and remember that Niri uses the first matching output rule. Let the Screen page manage `conf/display-settings.kdl`.
+Settings saved by **Control Center → Displays** write `niri/conf/display-settings.kdl`, which is included first because Niri applies the first matching output rule. Keep personal static fallback output rules in `niri/monitor.kdl`; other displays use automatic mode selection until configured. Let the Displays page manage `conf/display-settings.kdl`.
 
-`outputs.kdl` 保留原 P275MV PLUS 的 4K / 1.5 倍缩放默认规则；通过**控制中心 → 屏幕**保存的设置优先。其他屏幕在未配置前自动选择模式。个人静态默认规则可放在 `outputs.kdl` 或 `monitor.kdl`，注意 Niri 采用首个匹配规则。`conf/display-settings.kdl` 交由屏幕页管理。
+通过**控制中心 → 显示与护眼**保存的设置写入 `niri/conf/display-settings.kdl`，因 Niri 采用首个匹配的屏幕规则，该文件在入口处优先加载。个人静态回退规则可保留在 `niri/monitor.kdl`；未配置的屏幕自动选择模式。`conf/display-settings.kdl` 交由屏幕页管理。
 
-The bundled wallpaper is default unless you previously chose one using the picker. Use **Super+Ctrl+T** to change it. Desktop components and GTK/Qt apps share the selected light/dark mode. Applications with their own theme override may require selecting “Follow system” or reopening. Fcitx5 settings are preserved.
+The bundled wallpaper is default unless you previously chose one using the picker. Use **Super+Ctrl+T** to change it. Desktop components and synchronized apps (`Alacritty`, `Fish`, `Bash`, `btop`, `cava`, `Fcitx5+Rime`, `GTK 3/4`, `Qt 6/KDE`, `mpv`) follow the active theme and light/dark mode; `fcitx5-rime` is included by default, and all app theme writes are journaled for reversible restore on uninstall.
 
-默认使用内置壁纸；若先前设置过图片，则保留该选择。用 **Super+Ctrl+T** 打开壁纸资源库。外观页提供可选的“主题配色跟随当前壁纸”，并保留所选明暗模式。桌面组件与 GTK/Qt 应用同步明暗模式；有独立主题设置的应用可能需要选择“跟随系统”或重新打开。保留 Fcitx5 设置。
+默认使用内置壁纸；若先前设置过壁纸，则保留该选择。用 **Super+Ctrl+T** 打开壁纸页。外观页提供可选的“主题配色跟随当前壁纸”，并保留所选明暗模式。桌面组件与同步应用（`Alacritty`、`Fish`、`Bash`、`btop`、`cava`、`Fcitx5+Rime`、`GTK 3/4`、`Qt 6/KDE`、`mpv`）跟随当前主题与明暗模式；默认包含 `fcitx5-rime` 输入法，所有应用主题写入均保留恢复日志供卸载还原。
 
-“声音”页顶部内嵌**应用音量**：播放和录音流分别显示应用名、滑块与静音，实时生效。每两秒只读刷新，拖动时保留当前控件；已退出或被复用的流不会误调其他应用。多个音频流分别显示，支持高级外部混音器入口。
+声音页顶部内嵌**应用音量**：播放和录音流分别显示应用名、滑块与静音，实时生效，并内置 0–150% 增益、PipeWire 低延迟量子/采样率及 EasyEffects DSP 控制。每两秒只读刷新，拖动时保留当前控件；已退出或被复用的流不会误调其他应用。多个音频流分别显示。
 
-“系统与维护”提供发行版／内核、CPU 型号与物理核／线程／当前频率、内存及 swap 明细、挂载分区、GPU 型号与驱动、全部温度传感器、运行时间、负载和 CPU／驻留内存排序的前八个进程。取不到的读数显示“不可用”或“—”，采样首轮的速率也不伪造为 0；网络文件系统保留条目但不查询容量，以避免挂起。NVIDIA 指标按硬件可选，Intel／AMD 无需 `nvidia-smi`。Intel i915／Xe 支持按需采样可读 DRM 客户端的最忙引擎占比，明确标注覆盖范围，不能当作整卡总利用率；详见 [显卡监控说明](docs/GPU_MONITORING.md)。
+“系统监控与进程”页提供发行版／内核、CPU 型号与物理核／线程／当前频率、内存及 swap 明细、挂载分区、GPU 型号与驱动、全部温度传感器、运行时间、负载和 CPU／驻留内存排序的前八个进程。取不到的读数显示“不可用”或“—”，采样首轮的速率也不伪造为 0；网络文件系统保留条目但不查询容量，以避免挂起。NVIDIA 指标按硬件可选，Intel／AMD 无需 `nvidia-smi`。Intel i915／Xe 支持按需采样可读 DRM 客户端的最忙引擎占比，明确标注覆盖范围，不能当作整卡总利用率；详见 [显卡监控说明](docs/GPU_MONITORING.md)。
 
-当前导航有 **18 个设置页**。通知历史支持本地搜索、分批显示、精确单条删除及清空确认；默认应用、服务、通知和时间设置保留独立草稿。读取任务、媒体事件与硬件采样的资源调度边界见 [日常操作与资源调度](docs/DAILY_USE.md)。
+当前导航有 **25 个设置页**（8 大分组）。通知历史支持本地搜索、分批显示、精确单条删除及清空确认；默认应用、服务、通知和时间设置保留独立草稿。读取任务、媒体事件与硬件采样的资源调度边界见 [日常操作与资源调度](docs/DAILY_USE.md)。
 
 控制中心按屏幕**逻辑尺寸**放大，最大 1600×1120；3840×2160 在 150% 缩放下为 1536×1120。窄屏改用上下导航，宽屏系统指标四列、详细卡片两列，内容超出时滚动。
 
@@ -369,13 +393,13 @@ The smoke test uses a private D-Bus, a copied configuration tree, temporary stat
 - **Services / 服务：** enter with `niri-session`; inspect `systemctl --user status selandia-niri.target` and `journalctl --user -u selandia-niri@waybar.service` / 使用正式会话并检查日志。
 - **Blur / 模糊：** `niri validate -c niri/config.kdl`; requires 26.04+ / 需要 26.04 或更新版本。
 - **AI：** select an installed model and correct server base (`/v1` for compatible servers) / 选择已安装模型和正确基础地址。
-- **Input/sharing / 输入与共享：** Fcitx5 uses existing settings; sharing needs PipeWire and Niri's GNOME portal / 沿用已有输入法；共享需要 PipeWire 和对应 GNOME portal。
+- **Input/sharing / 输入与共享：** `fcitx5-rime` is included by default; screen sharing needs PipeWire and Niri's GNOME portal / 默认包含 `fcitx5-rime`；屏幕共享需要 PipeWire 和对应 GNOME portal。
 
 For layout preview, run `niri --config niri/preview.kdl`: Mod becomes Alt, Alt+L toggles the workspace overview (instead of locking the host session), and Alt+Shift+Escape exits. Service actions belong to a real Niri login; use the isolated smoke test for full UI previews.
 
 布局预览可运行 `niri --config niri/preview.kdl`：Mod 为 Alt，Alt+L 切换工作区总览（避免在嵌套预览中锁住宿主会话），Alt+Shift+Escape 退出。服务操作用于正式登录；完整界面预览请使用隔离冒烟测试。
 
-Fcitx5 的输入法进程与配置工具是两个入口。系统包的 `/etc/xdg/autostart/org.fcitx.Fcitx5.desktop` 可由 Niri 会话自动启动输入法，不需要在本项目再添加一份启动项。输入法进程本身带有 `NoDisplay=true`，不会出现在启动器；配置工具可搜索“Fcitx 5 配置”，也可从**键盘与鼠标 → 输入法 → 配置 Fcitx 5 输入法**打开。
+Fcitx5 的输入法进程与配置工具是两个入口。系统包的 `/etc/xdg/autostart/org.fcitx.Fcitx5.desktop` 可由 Niri 会话自动启动输入法，不需要在本项目再添加一份启动项。输入法进程本身带有 `NoDisplay=true`，不会出现在启动器；配置工具可搜索“Fcitx 5 配置”，也可从控制中心的输入设置页打开。
 
 电源子菜单短暂独占键盘焦点，避免 Niri 的鼠标跟随焦点使菜单在指针经过前台窗口时关闭；按 Esc 或点击关闭按钮退出。控制中心仍使用按需键盘焦点。关机、重启和注销仍需二次确认。
 
@@ -387,7 +411,7 @@ The wallpaper page shows the current wallpaper, its thumbnail, type and live/sta
 
 System information now presents a selectable, single-column inventory and **Copy system information** copies exactly that text. It includes host/model/mainboard, distribution/kernel/architecture, uptime, shell/desktop/terminal, CPU topology/frequency, GPU/driver, memory/swap/root storage, displays, theme/icons/font, package count, local IP, locale and timezone. It reads proc/sys/etc and native Niri IPC, without requiring fastfetch or lspci; unavailable values are explicit. Live monitoring remains below it.
 
-系统页顶部为可鼠标选择的单栏键值信息，**复制系统信息**复制屏幕上同一份纯文本。覆盖主机／DMI 机型与主板、发行版／内核／架构、运行时间、Shell／Niri 版本／终端、CPU 核数／线程／频率、GPU／驱动、内存／交换／根分区、屏幕分辨率与刷新率、主题／图标／字体、包数量、本地 IP、语言和时区。不依赖 fastfetch 或 lspci；取不到的项显示“不可用”，窄屏自动换行。
+系统监控页包含可鼠标选择的单栏键值信息，**复制系统信息**复制屏幕上同一份纯文本。覆盖主机／DMI 机型与主板、发行版／内核／架构、运行时间、Shell／Niri 版本／终端、CPU 核数／线程／频率、GPU／驱动、内存／交换／根分区、屏幕分辨率与刷新率、主题／图标／字体、包数量、本地 IP、语言和时区。不依赖 fastfetch 或 lspci；取不到的项显示“不可用”，窄屏自动换行。
 
 ## 控制中心视觉与壁纸布局
 
@@ -399,30 +423,14 @@ Selected, checked and pressed controls keep their rounded corners. All bar pills
 
 真实挂起后黑屏尚未复现/定位，隔离锁屏通过不等于硬件恢复正常。证据与下一次操作见 [恢复诊断](docs/RESUME_DIAGNOSTICS.md)。
 
-## Rust 组件与灵动岛
+## Rust 组件与顶栏状态岛
 
-默认顶栏为 Eww：左侧启动器／工作区／当前软件，居中灵动岛，时间与状态项在右侧。应用启动器为 Anyrun，终端为 Alacritty；Waybar／Kitty 已按用户确认移除，Fuzzel 仅用于 dmenu。全部主题由现有外观生成器统一生成，20–100% 不透明度与减少动态效果继续有效。安装、组件取舍及回滚见 [Rust 组件指南](docs/RUST_COMPONENTS.md)。休眠黑屏尚未能复现或定位，不用隔离测试代替硬件结论。
+默认顶栏为 Eww：左侧启动器／工作区／当前软件，顶部居中可扩展状态岛集成时钟（点击打开日历）与媒体/通知/音量/亮度反馈，状态项与控制中心按钮在右侧。应用启动器为 Anyrun，终端为 Alacritty；Waybar、Kitty 与 Fuzzel 均已移除，剪贴板历史与电源菜单由原生 GTK3 浮层（`clipboard_menu.py` / `power_menu.py`）提供。全部主题由统一外观生成器生成，20–100% 不透明度与减少动态效果继续有效。安装、组件取舍及回滚见 [Rust 组件指南](docs/RUST_COMPONENTS.md)，离线恢复见 [应急组件](docs/EMERGENCY_COMPONENTS.md)。
 
-旧组件已按本次明确授权清理；历史故障演练与 PAM 解锁记录保留。离线恢复本地签名包与源码的方法见恢复文档。残留非 Rust 部件和移除条件见 [应急组件](docs/EMERGENCY_COMPONENTS.md)。`./check.sh` 的单元阶段由 `tools/run_tests.py` 创建私有总线、状态和运行目录，测试不能使用正式壁纸服务。
+`selandia-niri@waybar.service` 为已部署服务的兼容单元名称，实际运行 Eww，不需要 Waybar 软件包。`./check.sh` 的单元阶段由 `tools/run_tests.py` 创建私有总线、状态和运行目录，测试不能使用正式壁纸服务。
 
-## 2026-10-11 · 已替代组件清理
+Eww 左侧显示当前焦点软件：优先采用已安装 `.desktop` 的软件名，无法匹配时显示 `app_id` 末段；XWayland 无 `app_id` 时显示窗口标题。随 Niri IPC 事件流更新，悬停显示完整标题；长名称在左侧可用空间截断，无窗口时显示“桌面”。软件名与标题均按纯文本处理。
 
-用户确认日常组件基本可用后，移除 Waybar、Kitty（含 kitty-shell-integration、kitty-terminfo）及其配置、主题生成分支、启动入口和专用测试。日常顶栏 Eww、应用启动器 Anyrun（含 provider）、终端 Alacritty 现在是必需依赖；缺依赖时安装器停止部署并显示确切命令，不再静默降级。Fuzzel 仍负责剪贴板与确认菜单；通知、静态壁纸、空闲和锁屏服务保持稳定。点击右侧时间打开独立日历，时间设置仍在控制中心。
+## 历史里程碑归档（2026-10-28 MD3 交付）
 
-`selandia-niri@waybar.service` 只是兼容单元名称，运行 Eww；不需要 Waybar 软件包。清单见 [Rust 组件](docs/RUST_COMPONENTS.md)，离线恢复见 [恢复方法](docs/EMERGENCY_COMPONENTS.md)。
-
-## 2026-10-11 · 当前软件与紧凑顶栏
-
-Eww 左侧恢复当前软件显示：优先采用已安装 `.desktop` 的软件名，无法匹配时显示 app_id 的末段；XWayland 无 app_id 时显示窗口标题。随焦点轮询刷新，悬停显示完整标题；长名称在现有左侧空间里截断，无窗口时显示“桌面”。新标签仍支持中英文，软件名与标题作为普通文本处理。
-
-灵动岛以外的胶囊采用紧凑椭圆轮廓，高度与收起的灵动岛一致。现有按钮横向内边距、三段布局、居中岛与右侧时间保持；点击时间仍打开日历。字体、透明度和减少动态效果继续由统一外观生成器控制。
-
-## 2026-10-28 · MD3 交付验收
-
-- 架构实现：控制中心维持普通浮动对话框层叠形态，17 项分类划分为 4 组（默认应用与语言归入 System），左侧为 AI 抽屉（宽 440）、右侧为 Calendar 抽屉（宽 420）；共享 MD3 角色与圆角规范、草稿支持、未访问页面按需懒加载缓存、隐藏期间挂起只读活动，后台 worker 线程池上限为 3。外观动态继承用户偏好（font13/.92 仅为审计配置，非系统默认）。
-- 通知视觉对齐：通知视觉对齐已落实，外宽 420px（内部 386px + 内边距 32px + 边框 2px），顶部除合成器预留顶栏外追加 12px 间隙；最终原生验证记录于 DELIVERY.md。
-- 验收证据：
-  - 单元测试（2026-10-25）运行 919 项，0 失败、0 错误、1 跳过；原生面板交互 107 项（2026-10-27）全绿通过（27.874s）；10 项专用原生用例覆盖当前中文 font13 日历、2 项动效几何、Quick 懒加载冷启、Media 隐藏跟随、壁纸积压/跟随及 Calendar font20 常规/窄屏/短视口。
-  - 受控资源 A/B 基准（.staging/md3-shell-20261020/validation/artifacts/resource-20261027-013055-42e0）：每分支 60 轮（Control/AI/Calendar 各 20 轮），首映射耗时基线 0.115762s vs 暂存 0.048003s；最终关闭 RSS 为 249736 KiB vs 151420 KiB；测量基于受控夹具（非真实空闲或零泄漏证明，指标为上下文切换而非系统唤醒）。
-  - 全量集成（.staging/md3-shell-20261020/validation/artifacts/integration-20261027-224302-f606d455f6f54e1caadbdeaef67dd604）：总历时 93.458s PASS，产出 27 张全新 PNG 截图，覆盖 17 项设置与全部菜单/抽屉；包含隔离会话中的显示设置独立回退看门狗、私有字体选择器、锁屏就绪（无 PAM）、6 次私有顶栏重载；源码 148 项与用户偏好保持未修改。真实 Chrome 最大化/标题栏恢复/全屏与弹窗（通过模拟授权，非真实 Polkit）详见 AUDIT_NOTES。
-- 发布状态：2026-10-28 MD3 交付版本；实际发布状态、最终验收及导出结果以 .validation/md3-20261028-release/DELIVERY.md 为准。
+- 早期 MD3 控制中心与抽屉架构基准（当时 17 项分类、440px AI 抽屉、420px 日历抽屉、420px 通知对齐及受控资源 A/B 测试）均已归档，完整交付记录见 `.validation/md3-20261028-release/DELIVERY.md`。当前版本已演进为 8 大分组 25 个设置页、18 套深浅主题与模块化 KDL/CSS 架构。

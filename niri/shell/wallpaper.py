@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import colorsys
 import fcntl
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -117,12 +118,22 @@ def normalize_settings(value):
                 "playlist": wallpaper_playlist.current(registry)["settings"], "playlists": registry,
                 "ratings": wallpaper_options.ratings(value.get("ratings"), clean_path),
                 "rating_filter": wallpaper_options.rating_filter(value.get("rating_filter")),
-                "display": wallpaper_options.display(value.get("display"))}
+                "display": wallpaper_options.display(value.get("display")),
+                "engine": wallpaper_options.engine(value.get("engine")),
+                "scene_properties": wallpaper_options.scene_properties(value.get("scene_properties"), clean_path),
+                "wallpaper_properties": wallpaper_options.wallpaper_properties(value.get("wallpaper_properties"), clean_path),
+                "presets": wallpaper_options.presets(value.get("presets"), clean_path),
+                "favorites": wallpaper_options.favorites(value.get("favorites"), clean_path),
+                "paused": bool(value.get("paused")) if type(value.get("paused")) is bool else False,
+                "monitors": wallpaper_options.monitors(value.get("monitors"), clean_path)}
     except (OSError, ValueError, TypeError):
         return {"roots": [], "assets": "", "selection": None, "audio": dict(wallpaper_audio.DEFAULTS),
                 "playlist": wallpaper_playlist.validate(None, clean_path),
                 "playlists": wallpaper_playlist.registry(None, None, clean_path), "ratings": {},
-                "rating_filter": dict(wallpaper_options.FILTER), "display": dict(wallpaper_options.DISPLAY)}
+                "rating_filter": dict(wallpaper_options.FILTER), "display": dict(wallpaper_options.DISPLAY),
+                "engine": dict(wallpaper_options.ENGINE), "scene_properties": {},
+                "wallpaper_properties": {}, "presets": {},
+                "favorites": [], "paused": False, "monitors": dict(wallpaper_options.MONITORS)}
 
 
 _SETTINGS_CACHE: dict[str, tuple[tuple[int, int, int, int] | None, dict]] = {}
@@ -221,16 +232,64 @@ def project_file(directory, value):
     return path
 
 
+def _workshop_id_from(path: Path, metadata: dict | None = None) -> str:
+    if isinstance(metadata, dict):
+        raw = str(metadata.get("workshopid") or "").strip()
+        if raw.isdigit():
+            return raw
+    parts = path.parts
+    for idx, part in enumerate(parts[:-1]):
+        if part == "431960" and idx > 0 and parts[idx - 1] == "content" and parts[idx + 1].isdigit():
+            return parts[idx + 1]
+    return ""
+
+
+def _classify_source(path: Path, wid: str) -> str:
+    s = str(path)
+    if wid or "/workshop/content/431960/" in s:
+        return "workshop"
+    if "/wallpaper_engine/projects/defaultprojects/" in s:
+        return "default"
+    return "local"
+
+
+def _resolution_bucket(tags: list[str]) -> str:
+    joined = " ".join(tags).casefold()
+    if "3840 x 2160" in joined or "4k" in joined or "wuhd" in joined:
+        return "4k"
+    if "2560 x 1440" in joined or "2k" in joined:
+        return "2k"
+    if "1920 x 1080" in joined or "1080" in joined:
+        return "1080p"
+    if "ultrawide" in joined or "3440 x 1440" in joined or "2560 x 1080" in joined:
+        return "ultrawide"
+    if "portrait" in joined or "1080 x 1920" in joined or "1440 x 2560" in joined:
+        return "portrait"
+    return "other"
+
+
 def describe(path):
     path = clean_path(path)
     if path.is_file() and path.suffix.lower() in IMAGES | VIDEOS:
+        try:
+            st = path.stat()
+            mtime, fsize = int(st.st_mtime), int(st.st_size)
+        except OSError:
+            mtime, fsize = 0, 0
         kind = "image" if path.suffix.lower() in IMAGES else "video"
         return {"path": str(path), "title": path.stem, "type": kind,
                 "file": str(path), "preview": str(path) if kind == "image" else "",
-                "contentrating": None, "rating_source": "local"}
+                "contentrating": None, "rating_source": "local",
+                "tags": [], "workshop_id": "", "mtime": mtime, "size": fsize,
+                "source": "local", "resolution": "other"}
     if path.name == "project.json":
         path = path.parent
     metadata = read_json(path / "project.json")
+    try:
+        mtime = int((path / "project.json").stat().st_mtime)
+    except OSError:
+        mtime = 0
+    fsize = 0
     kind = str(metadata.get("type", "unknown")).lower()
     preview = project_file(path, metadata.get("preview"))
     media = project_file(path, metadata.get("file"))
@@ -239,16 +298,33 @@ def describe(path):
     if kind == "video" and (not media or media.suffix.lower() not in VIDEOS):
         kind = "unsupported"
     if kind == "scene" and not media:
-        kind = "unsupported"
+        # Steam Workshop Scene projects pack scene.json inside scene.pkg (or <stem>.pkg).
+        pkg = project_file(path, "scene.pkg")
+        if pkg is None and isinstance(metadata.get("file"), str) and metadata["file"]:
+            pkg = project_file(path, Path(metadata["file"].replace("\\", "/")).with_suffix(".pkg").name)
+        if pkg is not None:
+            media = pkg
+        else:
+            kind = "unsupported"
     if kind == "web" and (not media or media.suffix.lower() not in (".html", ".htm")):
         kind = "unsupported"
     if kind == "image" and (not media or media.suffix.lower() not in IMAGES):
         kind = "unsupported"
     title = " ".join(str(metadata.get("title") or path.name).split())[:180]
+    raw_tags = metadata.get("tags")
+    tags = [str(t).strip()[:40] for t in raw_tags if isinstance(t, str) and t.strip()][:12] if isinstance(raw_tags, list) else []
+    wid = _workshop_id_from(path, metadata)
+    if media is not None and fsize == 0:
+        try:
+            fsize = int(media.stat().st_size)
+        except OSError:
+            pass
     return {"path": str(path), "title": title, "type": kind,
             "file": str(media) if media else "", "preview": str(preview) if preview else "",
             "contentrating": metadata.get("contentrating") if isinstance(metadata.get("contentrating"), str) and len(metadata["contentrating"]) <= 64 else None,
-            "rating_source": "project"}
+            "rating_source": "project",
+            "tags": tags, "workshop_id": wid, "mtime": mtime, "size": fsize,
+            "source": _classify_source(path, wid), "resolution": _resolution_bucket(tags)}
 
 
 def find_assets(settings=None, *, libraries=None):
@@ -409,12 +485,17 @@ def with_wallpaper_colors(settings):
     return values
 
 
-def playback_command(item, mode, *, assets="", outputs=None, audio=None, audio_available=None, display=None):
+def playback_command(item, mode, *, assets="", outputs=None, audio=None, audio_available=None, display=None, engine=None, scene_props=None, monitors=None, wp_props=None):
     if mode not in ("live", "preview"):
         raise ValueError(tr("Invalid wallpaper mode", "壁纸模式无效"))
     display = wallpaper_options.display(display)
+    engine_cfg = wallpaper_options.engine(engine)
+    mon_cfg = wallpaper_options.monitors(monitors, clean_path) if isinstance(monitors, dict) else dict(wallpaper_options.MONITORS)
+    wp_cfg = wallpaper_options.normalize_wallpaper_prop_entry(wp_props) if isinstance(wp_props, dict) else dict(wallpaper_options.WALLPAPER_PROPS_DEFAULT)
+    eff_mode = wp_cfg["alignment"] if wp_cfg["alignment"] in wallpaper_options.MODES else display["mode"]
+    eff_display = {**display, "mode": eff_mode}
     if mode == "preview" or item["type"] == "image":
-        return static_command(preview_image(item), display)
+        return static_command(preview_image(item), eff_display)
     audio = wallpaper_audio.validate(audio)
     ready = wallpaper_audio.available() if audio_available is None else audio_available
     if item["type"] == "video":
@@ -424,7 +505,17 @@ def playback_command(item, mode, *, assets="", outputs=None, audio=None, audio_a
         # Keep audio decoding alive while muted. All three backends use stream
         # volume, avoiding two multiplied gains and allowing mute without replay.
         sound = "audio=yes ao=pulse volume=100" if ready else "no-audio"
-        return ["mpvpaper", "-o", f"no-config load-scripts=no {sound} loop-file=inf hwdec=auto terminal=no input-terminal=no {wallpaper_options.mpv_options(display['mode'])}", "ALL", item["file"]]
+        hwdec = engine_cfg.get("hwdec", "auto")
+        eff_speed = wp_cfg["speed"] if wp_cfg["speed"] is not None else engine_cfg.get("speed", 1.0)
+        extra_opts = []
+        if eff_speed != 1.0:
+            extra_opts.append(f"speed={eff_speed:g}")
+        for color_key in ("brightness", "contrast", "saturation", "hue"):
+            if wp_cfg.get(color_key, 0) != 0:
+                extra_opts.append(f"{color_key}={wp_cfg[color_key]}")
+        extra_str = (" " + " ".join(extra_opts)) if extra_opts else ""
+        target_out = outputs[0] if (isinstance(outputs, list) and len(outputs) == 1 and mon_cfg.get("layout") == "per-monitor") else "ALL"
+        return ["mpvpaper", "-o", f"no-config load-scripts=no {sound} loop-file=inf hwdec={hwdec}{extra_str} terminal=no input-terminal=no {wallpaper_options.mpv_options(eff_mode)}", target_out, item["file"]]
     if item["type"] in ("scene", "web"):
         if not shutil.which("linux-wallpaperengine"):
             raise ValueError(tr("Scene/Web playback requires linux-wallpaperengine-git (AUR, experimental)",
@@ -438,9 +529,22 @@ def playback_command(item, mode, *, assets="", outputs=None, audio=None, audio_a
             outputs = [name for name, info in json.loads(raw.stdout).items() if info.get("current_mode") is not None]
         if not outputs:
             raise ValueError(tr("No active Niri outputs", "没有活动的 Niri 屏幕"))
-        # Automute detection has an unbounded connection wait upstream. Explicit
-        # user controls replace it; absent audio also disables its recorder.
-        command = ["linux-wallpaperengine", "--noautomute", "--fps", "30", "--assets-dir", str(assets)]
+        # 'bottom' preserves Wayland wl_pointer input on exposed desktop areas (X-Ray / depth parallax);
+        # 'background' pairs with Niri's place-within-backdrop for Overview backdrop rendering.
+        layer_name = engine_cfg.get("layer", "bottom")
+        command = ["linux-wallpaperengine", "--layer", layer_name,
+                   "--fps", str(engine_cfg["fps"]), "--hwdec", engine_cfg["hwdec"],
+                   "--assets-dir", str(assets)]
+        if not engine_cfg.get("auto_mute", False):
+            command.append("--noautomute")
+        if not engine_cfg["mouse"]:
+            command.append("--disable-mouse")
+        if not engine_cfg["parallax"]:
+            command.append("--disable-parallax")
+        if not engine_cfg["particles"]:
+            command.append("--disable-particles")
+        if not engine_cfg["pause_fullscreen"]:
+            command.append("--no-fullscreen-pause")
         command += ["--volume", "128"] if ready else ["--silent"]
         if not ready:
             command.append("--no-audio-processing")
@@ -449,8 +553,20 @@ def playback_command(item, mode, *, assets="", outputs=None, audio=None, audio_a
             command.append("--autoplay-policy=no-user-gesture-required")
             if not ready:
                 command.append("--mute-audio")  # CEF does not honor SDL's --silent.
-        for output in outputs:
-            command.extend(["--screen-root", output, "--bg", item["path"], *wallpaper_options.engine_options(display["mode"])])
+        if isinstance(scene_props, dict):
+            for prop_key, prop_val in scene_props.items():
+                command.extend(["--set-property", f"{prop_key}={prop_val}"])
+        if mon_cfg.get("layout") == "span" and len(outputs) > 1:
+            command.extend(["--screen-span", ",".join(outputs), "--bg", item["path"], *wallpaper_options.engine_options(eff_mode)])
+        else:
+            assignments = mon_cfg.get("assignments") or {}
+            for output in outputs:
+                bg_path = item["path"]
+                if mon_cfg.get("layout") == "per-monitor" and output in assignments:
+                    cand = assignments[output].get("path", "")
+                    if cand and Path(cand).exists():
+                        bg_path = cand
+                command.extend(["--screen-root", output, "--bg", bg_path, *wallpaper_options.engine_options(eff_mode)])
         return command
     raise ValueError(tr("This project supports static wallpaper only", "此类项目仅支持静态壁纸"))
 
@@ -531,8 +647,16 @@ def activate(path, mode="live", *, assets="", handoff=None, expected=None, rotat
         assets = settings.get("assets", "")
     if not wallpaper_options.allowed(settings, item["path"], item=item):
         raise ValueError(tr("This wallpaper is hidden by the age-rating filter", "此壁纸被年龄分级过滤隐藏"))
-    playback_command(item, mode, assets=assets, audio=settings["audio"], display=settings["display"])  # Reject missing capabilities before changing anything.
+    playback_command(
+        item, mode, assets=assets, audio=settings["audio"], display=settings["display"],
+        engine=settings.get("engine"),
+        scene_props=(settings.get("scene_properties") or {}).get(item["path"]),
+        monitors=settings.get("monitors"),
+        wp_props=(settings.get("wallpaper_properties") or {}).get(item["path"]),
+    )  # Reject missing capabilities before changing anything.
     preview = preview_image(item)
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf
     _format, width, height = GdkPixbuf.Pixbuf.get_file_info(str(preview))
     # Preserve small images at their original size for center/tile fallbacks.
@@ -670,6 +794,471 @@ def configure_display(value, *, handoff=None):
     return result["display"]
 
 
+def configure_engine(value, *, handoff=None):
+    if handoff is None:
+        remote = wallpaper_remote.request("configure_engine", value=value)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    result = change_preferences(lambda before: {**before, "engine": wallpaper_options.engine(value)}, handoff)
+    log_rotation("engine-configured", engine=result["engine"])
+    return result["engine"]
+
+
+def toggle_favorite(path, *, handoff=None):
+    target = str(clean_path(path))
+    if handoff is None:
+        remote = wallpaper_remote.request("toggle_favorite", path=target)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    with settings_lock():
+        before = load_settings()
+        favs = list(before.get("favorites") or [])
+        if target in favs:
+            favs.remove(target)
+            is_fav = False
+        else:
+            favs.append(target)
+            is_fav = True
+        save_settings({**before, "favorites": wallpaper_options.favorites(favs, clean_path)})
+    return {"path": target, "favorite": is_fav, "favorites": favs}
+
+
+def configure_monitors(value, *, handoff=None):
+    if handoff is None:
+        remote = wallpaper_remote.request("configure_monitors", value=value)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    result = change_preferences(
+        lambda before: {**before, "monitors": wallpaper_options.monitors(value, clean_path)},
+        handoff,
+    )
+    log_rotation("monitors-configured", monitors=result["monitors"])
+    return result["monitors"]
+
+
+def set_paused(paused, *, handoff=None):
+    flag = bool(paused)
+    if handoff is None:
+        remote = wallpaper_remote.request("set_paused", paused=flag)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    result = change_preferences(lambda before: {**before, "paused": flag}, handoff)
+    log_rotation("paused" if flag else "resumed")
+    return result["paused"]
+
+
+def set_scene_properties(path, props, *, handoff=None):
+    target = str(clean_path(path))
+    if not isinstance(props, dict):
+        raise ValueError(tr("Invalid scene properties", "场景属性格式无效"))
+    if handoff is None:
+        remote = wallpaper_remote.request("set_scene_properties", path=target, props=props)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    def update(before):
+        merged = dict(before.get("scene_properties") or {})
+        if props:
+            merged[target] = dict(props)
+        else:
+            merged.pop(target, None)
+        return {**before, "scene_properties": wallpaper_options.scene_properties(merged, clean_path)}
+    result = change_preferences(update, handoff)
+    log_rotation("scene-properties-configured", path=target)
+    return result["scene_properties"].get(target, {})
+
+
+def set_wallpaper_properties(path, props, *, handoff=None):
+    target = str(clean_path(path))
+    if not isinstance(props, dict):
+        raise ValueError(tr("Invalid wallpaper properties", "壁纸属性格式无效"))
+    if handoff is None:
+        remote = wallpaper_remote.request("set_wallpaper_properties", path=target, props=props)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    def update(before):
+        merged = dict(before.get("wallpaper_properties") or {})
+        entry = wallpaper_options.normalize_wallpaper_prop_entry(props)
+        if entry == wallpaper_options.WALLPAPER_PROPS_DEFAULT:
+            merged.pop(target, None)
+        else:
+            merged[target] = entry
+        return {**before, "wallpaper_properties": wallpaper_options.wallpaper_properties(merged, clean_path)}
+    result = change_preferences(update, handoff)
+    log_rotation("wallpaper-properties-configured", path=target)
+    return result["wallpaper_properties"].get(target, dict(wallpaper_options.WALLPAPER_PROPS_DEFAULT))
+
+
+def save_preset(path, name, payload, *, handoff=None):
+    target = str(clean_path(path))
+    clean_name = " ".join(str(name or "").split())[:48]
+    if not clean_name:
+        raise ValueError(tr("Preset name cannot be empty", "预设名称不能为空"))
+    if not isinstance(payload, dict):
+        raise ValueError(tr("Invalid preset payload", "预设数据无效"))
+    if handoff is None:
+        remote = wallpaper_remote.request("save_preset", path=target, name=clean_name, payload=payload)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    with settings_lock():
+        before = load_settings()
+        all_presets = deepcopy(before.get("presets") or {})
+        wp_map = dict(all_presets.get(target) or {})
+        wp_map[clean_name] = payload
+        all_presets[target] = wp_map
+        validated = wallpaper_options.presets(all_presets, clean_path)
+        save_settings({**before, "presets": validated})
+    return validated.get(target, {})
+
+
+def delete_preset(path, name, *, handoff=None):
+    target = str(clean_path(path))
+    clean_name = " ".join(str(name or "").split())[:48]
+    if handoff is None:
+        remote = wallpaper_remote.request("delete_preset", path=target, name=clean_name)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    with settings_lock():
+        before = load_settings()
+        all_presets = deepcopy(before.get("presets") or {})
+        wp_map = dict(all_presets.get(target) or {})
+        wp_map.pop(clean_name, None)
+        if wp_map:
+            all_presets[target] = wp_map
+        else:
+            all_presets.pop(target, None)
+        validated = wallpaper_options.presets(all_presets, clean_path)
+        save_settings({**before, "presets": validated})
+    return validated.get(target, {})
+
+
+def apply_preset(path, name, *, handoff=None):
+    target = str(clean_path(path))
+    clean_name = " ".join(str(name or "").split())[:48]
+    if handoff is None:
+        remote = wallpaper_remote.request("apply_preset", path=target, name=clean_name)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    def update(before):
+        preset = ((before.get("presets") or {}).get(target) or {}).get(clean_name)
+        if not isinstance(preset, dict):
+            raise ValueError(tr("Preset not found", "未找到指定预设"))
+        sp = dict(before.get("scene_properties") or {})
+        if preset.get("scene_properties"):
+            sp[target] = dict(preset["scene_properties"])
+        else:
+            sp.pop(target, None)
+        wp = dict(before.get("wallpaper_properties") or {})
+        wp_entry = wallpaper_options.normalize_wallpaper_prop_entry(preset.get("wallpaper_properties"))
+        if wp_entry == wallpaper_options.WALLPAPER_PROPS_DEFAULT:
+            wp.pop(target, None)
+        else:
+            wp[target] = wp_entry
+        after = {**before,
+                 "scene_properties": wallpaper_options.scene_properties(sp, clean_path),
+                 "wallpaper_properties": wallpaper_options.wallpaper_properties(wp, clean_path)}
+        if isinstance(preset.get("audio"), dict):
+            after["audio"] = wallpaper_audio.validate(preset["audio"])
+        return after
+    result = change_preferences(update, handoff)
+    log_rotation("preset-applied", path=target, preset=clean_name)
+    return {
+        "scene_properties": result["scene_properties"].get(target, {}),
+        "wallpaper_properties": result["wallpaper_properties"].get(target, dict(wallpaper_options.WALLPAPER_PROPS_DEFAULT)),
+        "audio": result["audio"],
+    }
+
+
+def import_windows_presets(*, config_path=None, handoff=None):
+    """Import per-wallpaper properties from a Windows Wallpaper Engine config.json as named presets."""
+    if handoff is None:
+        remote = wallpaper_remote.request("import_windows_presets", config_path=str(config_path) if config_path else None)
+        if remote is not wallpaper_remote.NO_SERVICE: return remote
+    candidates = [Path(config_path)] if config_path else [
+        lib / "steamapps/common/wallpaper_engine/config.json" for lib in steam_libraries()
+    ]
+    cfg_files = [c for c in candidates if c.is_file()]
+    if not cfg_files:
+        return {"imported": 0, "source": ""}
+    # Map Workshop item IDs to installed Linux directories
+    wid_to_path: dict[str, str] = {}
+    for lib in steam_libraries():
+        ws_root = lib / "steamapps/workshop/content/431960"
+        if ws_root.is_dir():
+            for child in ws_root.iterdir():
+                if child.is_dir() and child.name.isdigit():
+                    wid_to_path[child.name] = str(child.resolve())
+    align_map = {0: "cover", 1: "fill", 2: "fit", 3: "stretch", 4: "center"}
+    preset_label = tr("Windows Original", "Windows 原版配置")
+    imported = 0
+    matched_sources: list[str] = []
+    with settings_lock():
+        before = load_settings()
+        all_presets = deepcopy(before.get("presets") or {})
+        for cfg_file in cfg_files:
+            try:
+                raw_cfg = read_json(cfg_file)
+            except (OSError, ValueError):
+                continue
+            file_hits = 0
+            for _user, udata in raw_cfg.items():
+                if not isinstance(udata, dict):
+                    continue
+                wprops = udata.get("wproperties")
+                if not isinstance(wprops, dict):
+                    continue
+                for win_path, mon_dict in wprops.items():
+                    if not isinstance(mon_dict, dict):
+                        continue
+                    m = re.search(r"workshop/content/431960/(\d+)", str(win_path).replace("\\", "/"))
+                    if not m or m.group(1) not in wid_to_path:
+                        continue
+                    local_path = wid_to_path[m.group(1)]
+                    mon_vals = next((v for v in mon_dict.values() if isinstance(v, dict)), None)
+                    if not mon_vals:
+                        continue
+                    wp_entry = dict(wallpaper_options.WALLPAPER_PROPS_DEFAULT)
+                    sc_entry = {}
+                    for k, v in mon_vals.items():
+                        if k == "alignment" and isinstance(v, int) and v in align_map:
+                            wp_entry["alignment"] = align_map[v]
+                        elif k == "rate" and isinstance(v, (int, float)) and 0.25 <= float(v) <= 2.0:
+                            wp_entry["speed"] = round(float(v), 2)
+                        elif k in ("brightness", "contrast", "saturation", "hue") and isinstance(v, (int, float)):
+                            # Windows WE stores 0..100 centered at 50; mpvpaper uses -100..100 centered at 0.
+                            wp_entry[k] = max(-100, min(100, int(round((float(v) - 50.0) * 2.0))))
+                        elif k not in ("alignment", "alignmentposition", "alignmentfree", "volume", "rate") and isinstance(v, (str, int, float, bool)):
+                            sc_entry[str(k)] = ("1" if v else "0") if isinstance(v, bool) else str(v)
+                    if sc_entry or wp_entry != wallpaper_options.WALLPAPER_PROPS_DEFAULT:
+                        all_presets.setdefault(local_path, {})[preset_label] = {
+                            "scene_properties": sc_entry,
+                            "wallpaper_properties": wp_entry,
+                        }
+                        imported += 1
+                        file_hits += 1
+            if file_hits:
+                matched_sources.append(str(cfg_file))
+        if imported:
+            save_settings({**before, "presets": wallpaper_options.presets(all_presets, clean_path)})
+    return {"imported": imported, "source": matched_sources[0] if matched_sources else str(cfg_files[0])}
+
+
+_SCENE_PROPS_CACHE: dict[str, tuple[int, list[dict]]] = {}
+
+
+def _clean_prop_label(raw_text: str, key: str, loc_map: dict[str, str] | None = None) -> tuple[str, bool]:
+    """Resolve localization keys, strip HTML markup, and detect empty image-only spam nodes."""
+    text = str(raw_text or "").strip()
+    if loc_map and text in loc_map:
+        text = str(loc_map[text]).strip()
+    if text == "ui_browse_properties_scheme_color" or key == "schemecolor":
+        return tr("Scheme Color", "配色方案"), False
+    if text.startswith("ui_browse_properties_"):
+        text = key
+    had_img_only = bool(re.search(r"<img\b", text, re.I))
+    cleaned = html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return ("" if had_img_only else key), had_img_only
+    return cleaned[:96], False
+
+
+def _read_project_properties(project_dir: Path) -> list[dict]:
+    """Read structured properties (order, groups, textinput, conditions, localization) from project.json."""
+    pj = project_dir / "project.json"
+    if not pj.is_file():
+        return []
+    try:
+        meta = read_json(pj)
+    except (OSError, ValueError):
+        return []
+    general = meta.get("general")
+    if not isinstance(general, dict):
+        return []
+    raw_props = general.get("properties")
+    if not isinstance(raw_props, dict) or not raw_props:
+        return []
+    loc_root = general.get("localization")
+    loc_map: dict[str, str] = {}
+    if isinstance(loc_root, dict):
+        for lang_key in ("en-us", "en_us", "zh-chs", "zh-cn", "zh_cn"):
+            block = loc_root.get(lang_key)
+            if isinstance(block, dict):
+                for lk, lv in block.items():
+                    if isinstance(lk, str) and isinstance(lv, str):
+                        loc_map[lk] = lv
+    kind_map = {
+        "bool": "boolean", "boolean": "boolean",
+        "slider": "slider", "color": "color", "combo": "combo",
+        "text": "text", "textinput": "textinput",
+        "group": "group", "scenetexture": "scenetexture", "file": "file",
+    }
+    ordered = sorted(
+        ((k, v) for k, v in raw_props.items() if isinstance(k, str) and isinstance(v, dict)),
+        key=lambda kv: (
+            0 if kv[0] == "schemecolor" else 1,
+            int(kv[1].get("order")) if isinstance(kv[1].get("order"), (int, float)) else 9999,
+            int(kv[1].get("index")) if isinstance(kv[1].get("index"), (int, float)) else 9999,
+            kv[0],
+        ),
+    )
+    out: list[dict] = []
+    for key, spec in ordered:
+        raw_type = str(spec.get("type") or "").strip().lower()
+        kind = kind_map.get(raw_type)
+        if not kind:
+            continue
+        label, is_img_spam = _clean_prop_label(spec.get("text", ""), key, loc_map)
+        raw_val = spec.get("value", "")
+        if kind == "boolean":
+            val_str = "1" if (raw_val is True or str(raw_val).strip().lower() in ("1", "true", "yes")) else "0"
+        elif raw_val is None:
+            val_str = ""
+        else:
+            val_str = str(raw_val)
+        if is_img_spam and kind == "scenetexture" and not val_str:
+            continue
+        lo = float(spec["min"]) if isinstance(spec.get("min"), (int, float)) else None
+        hi = float(spec["max"]) if isinstance(spec.get("max"), (int, float)) else None
+        step = float(spec["step"]) if isinstance(spec.get("step"), (int, float)) and float(spec["step"]) > 0 else None
+        if step is None and kind == "slider":
+            if spec.get("fraction") is True or (lo is not None and hi is not None and (hi - lo) <= 10.0):
+                prec = int(spec.get("precision") or 2)
+                step = round(10.0 ** (-max(1, min(3, prec))), 3)
+            else:
+                step = 1.0
+        options_list: list[tuple[str, str]] = []
+        if isinstance(spec.get("options"), list):
+            for opt in spec["options"]:
+                if isinstance(opt, dict) and "value" in opt:
+                    opt_val = str(opt["value"])
+                    opt_lbl, _ = _clean_prop_label(opt.get("label", opt_val), opt_val, loc_map)
+                    options_list.append((opt_val, opt_lbl or opt_val))
+        out.append({
+            "key": key,
+            "kind": kind,
+            "label": label or key,
+            "value": val_str,
+            "min": lo,
+            "max": hi,
+            "step": step,
+            "options": options_list,
+            "condition": str(spec.get("condition") or "").strip(),
+            "order": int(spec.get("order")) if isinstance(spec.get("order"), (int, float)) else 9999,
+        })
+    return out
+
+
+def parse_scene_properties(stdout: str) -> list[dict]:
+    """Parse ``linux-wallpaperengine --list-properties`` output into structured descriptors."""
+    props: list[dict] = []
+    current: dict | None = None
+    in_values = False
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.rstrip("\r")
+        if not line.strip():
+            in_values = False
+            continue
+        if not line.startswith(("\t", " ")):
+            m = re.match(r"^([A-Za-z0-9_.-]+)\s+-\s+(boolean|slider|color|combo|textinput|text|scene\s*texture|scenetexture|file)\s*$", line.strip(), re.I)
+            if m:
+                if current is not None:
+                    props.append(current)
+                raw_kind = re.sub(r"\s+", "", m.group(2).lower())
+                current = {
+                    "key": m.group(1),
+                    "kind": raw_kind,
+                    "label": m.group(1),
+                    "value": "",
+                    "min": None,
+                    "max": None,
+                    "step": None,
+                    "options": [],
+                    "condition": "",
+                    "order": 9999,
+                }
+                in_values = False
+            continue
+        if current is None:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("Text:"):
+            cleaned_lbl, is_spam = _clean_prop_label(stripped[5:].strip(), current["key"])
+            current["label"] = cleaned_lbl or current["key"]
+            if is_spam and current["kind"] == "scenetexture":
+                current["_spam"] = True
+        elif stripped.startswith("Value:"):
+            current["value"] = stripped[6:].strip()
+            in_values = False
+        elif stripped.startswith("Values:"):
+            in_values = True
+        elif stripped.startswith("Min:"):
+            try: current["min"] = float(stripped[4:].strip())
+            except ValueError: pass
+        elif stripped.startswith("Max:"):
+            try: current["max"] = float(stripped[4:].strip())
+            except ValueError: pass
+        elif stripped.startswith("Step:"):
+            try:
+                st_val = float(stripped[5:].strip())
+                current["step"] = st_val if st_val > 0 else None
+            except ValueError:
+                pass
+        elif in_values and "=" in stripped:
+            opt_k, opt_v = stripped.split("=", 1)
+            current["options"].append((opt_k.strip(), opt_v.strip()))
+    if current is not None:
+        props.append(current)
+    return [p for p in props if not (p.pop("_spam", False) and not p.get("value"))]
+
+
+def list_scene_properties(path, *, assets="") -> list[dict]:
+    """Return full 1:1 Windows-ordered properties by merging project.json with linux-wallpaperengine."""
+    target = clean_path(path)
+    if target.name == "project.json":
+        target = target.parent
+    try:
+        mtime = int((target / "project.json").stat().st_mtime) if (target / "project.json").is_file() else int(target.stat().st_mtime)
+    except OSError:
+        mtime = 0
+    cache_key = str(target)
+    hit = _SCENE_PROPS_CACHE.get(cache_key)
+    if hit and hit[0] == mtime:
+        return deepcopy(hit[1])
+
+    pj_props = _read_project_properties(target)
+    lwe_props: list[dict] = []
+    assets_dir = str(clean_path(assets)) if assets else find_assets()
+    if shutil.which("linux-wallpaperengine") and assets_dir and Path(assets_dir).is_dir():
+        try:
+            res = subprocess.run(
+                ["linux-wallpaperengine", "--assets-dir", assets_dir, "--list-properties", str(target)],
+                capture_output=True, text=True, timeout=8,
+            )
+            lwe_props = parse_scene_properties(res.stdout or "")
+        except (OSError, subprocess.SubprocessError):
+            lwe_props = []
+
+    if pj_props:
+        lwe_by_key = {p["key"]: p for p in lwe_props}
+        merged: list[dict] = []
+        seen: set[str] = set()
+        for prop in pj_props:
+            seen.add(prop["key"])
+            extra = lwe_by_key.get(prop["key"])
+            if extra:
+                if prop["min"] is None and extra.get("min") is not None:
+                    prop["min"] = extra["min"]
+                if prop["max"] is None and extra.get("max") is not None:
+                    prop["max"] = extra["max"]
+                if prop["step"] is None and extra.get("step"):
+                    prop["step"] = extra["step"]
+                if not prop["options"] and extra.get("options"):
+                    prop["options"] = extra["options"]
+            merged.append(prop)
+        for extra in lwe_props:
+            if extra["key"] not in seen:
+                merged.append(extra)
+        parsed = merged
+    else:
+        parsed = lwe_props
+
+    if len(_SCENE_PROPS_CACHE) > 64:
+        _SCENE_PROPS_CACHE.clear()
+    _SCENE_PROPS_CACHE[cache_key] = (mtime, parsed)
+    return deepcopy(parsed)
+
+
 def set_ratings(paths, rating, *, handoff=None):
     if rating not in wallpaper_options.RATINGS or not isinstance(paths, list) or len(paths) > 1000:
         raise ValueError(tr("Invalid wallpaper rating", "壁纸分级无效"))
@@ -740,6 +1329,7 @@ class PlaylistRenderer:
         self.config = None
         self.display = dict(wallpaper_options.DISPLAY)
         self.applied = set()
+        self._paused = False
 
     @staticmethod
     def stop(child):
@@ -780,16 +1370,47 @@ class PlaylistRenderer:
             pass
         return None
 
+    @staticmethod
+    def _set_mpv_pause(ipc_path, paused: bool) -> bool:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(.25)
+                client.connect(str(ipc_path))
+                client.sendall((json.dumps({"command": ["set_property", "pause", bool(paused)]}) + "\n").encode())
+                return True
+        except OSError:
+            return False
+
+    def apply_pause_state(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        if self.renderer is None or self.renderer.poll() is not None:
+            return
+        if self.record and self.record.get("kind") == "video" and self.ipc:
+            self._set_mpv_pause(self.ipc, paused)
+        else:
+            sig = signal.SIGSTOP if paused else signal.SIGCONT
+            try:
+                os.killpg(self.renderer.pid, sig)
+            except ProcessLookupError:
+                pass
+
     def replace(self, settings):
         selection = settings["selection"]
         display = settings.get("display", wallpaper_options.DISPLAY)
+        engine = settings.get("engine", wallpaper_options.ENGINE)
+        mon_cfg = settings.get("monitors", wallpaper_options.MONITORS)
+        paused = bool(settings.get("paused", False))
+        scene_props = (settings.get("scene_properties") or {}).get(selection["path"], {}) if selection else {}
+        wp_props = (settings.get("wallpaper_properties") or {}).get(selection["path"], {}) if selection else {}
         finite = settings["playlist"]["enabled"] and settings["playlist"]["trigger"] == "finished"
-        config = (selection, display["mode"], finite)
+        mon_sig = (mon_cfg.get("layout", "clone"), tuple(sorted((k, v.get("path", ""), v.get("mode", "")) for k, v in (mon_cfg.get("assignments") or {}).items())))
+        config = (selection, display["mode"], finite, tuple(sorted(engine.items())), tuple(sorted(scene_props.items())), tuple(sorted(wp_props.items())), mon_sig)
         if config == self.config and self.renderer and self.renderer.poll() is None and not self.finished():
             self.display = dict(display)
+            self.apply_pause_state(paused)
             return
         item = describe(selection["path"]) if selection else None
-        ready = wallpaper_audio.available() if selection and selection["mode"] == "live" else False
+        ready = wallpaper_audio.available(wait_kind=item["type"] if item else None) if selection and selection["mode"] == "live" else False
         guard = renderer = overlay = None
         initialized = set()
         ipc = self.runtime / (secrets.token_hex(8) + ".sock")
@@ -812,7 +1433,8 @@ class PlaylistRenderer:
                     time.sleep(.02)
             fallback = static_command(current_image(), display)
             command = playback_command(item, selection["mode"], assets=settings["assets"], audio=settings["audio"],
-                                       audio_available=ready, display=display) if selection else fallback
+                                       audio_available=ready, display=display, engine=engine, scene_props=scene_props,
+                                       monitors=mon_cfg, wp_props=wp_props) if selection else fallback
             # Avoid spawning a duplicate swaybg guard when the primary renderer
             # is itself the exact same static swaybg command (~16 MiB saved).
             guard = None if command == fallback else subprocess.Popen(fallback, start_new_session=True)
@@ -850,11 +1472,18 @@ class PlaylistRenderer:
                 atomic_write(wallpaper_audio.runtime_path(), json.dumps(record).encode())
             else:
                 wallpaper_audio.runtime_path().unlink(missing_ok=True)
+            was_paused = getattr(self, "_paused", False)
             old_renderer, old_guard, old_ipc = self.renderer, self.guard, self.ipc
             self.renderer, self.guard, self.record, self.selection = renderer, guard, record, selection
             self.ipc, self.applied = ipc, initialized
             self.config, self.display = deepcopy(config), dict(display)
             renderer = guard = None
+            self.apply_pause_state(paused)
+            if was_paused and old_renderer is not None and old_renderer.poll() is None:
+                try:
+                    os.killpg(old_renderer.pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
             self.stop(old_renderer)
             self.stop(old_guard)
             if old_ipc:
@@ -897,6 +1526,23 @@ def run_playlist():
     audio_changes = None
     audio_fallback_at = 0.0
     last_audio = None
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
+    def wake_audio():
+        try:
+            os.write(wake_w, b"\x01")
+        except OSError:
+            pass
+    def drain_wake():
+        while True:
+            try:
+                if not os.read(wake_r, 64):
+                    break
+            except BlockingIOError:
+                break
+            except OSError:
+                break
     def stop_audio_watch():
         nonlocal audio_changes
         if audio_changes is not None:
@@ -909,13 +1555,19 @@ def run_playlist():
         if audio_changes is None:
             try:
                 from audio_events import AudioChanges
-                audio_changes = AudioChanges(audio_stopping, facilities=("sink-input",))
+                audio_changes = AudioChanges(audio_stopping, facilities=("sink-input",), on_change=wake_audio)
                 audio_changes.thread.start()
             except (ImportError, OSError):
                 audio_changes = None
     def dispatch(command, values):
         functions = {"activate": activate, "configure_playlist": configure_playlist,
                      "manage_playlists": manage_playlists, "configure_display": configure_display,
+                     "configure_engine": configure_engine, "set_scene_properties": set_scene_properties,
+                     "set_wallpaper_properties": set_wallpaper_properties,
+                     "save_preset": save_preset, "delete_preset": delete_preset,
+                     "apply_preset": apply_preset, "import_windows_presets": import_windows_presets,
+                     "toggle_favorite": toggle_favorite, "configure_monitors": configure_monitors,
+                     "set_paused": set_paused,
                      "set_ratings": set_ratings, "configure_rating_filter": configure_rating_filter,
                      "playlist_step": playlist_step}
         if command not in functions:
@@ -973,19 +1625,31 @@ def run_playlist():
                     interval = max(1, int(playlist.get("seconds") or playlist["minutes"] * 60))
                     due_at = max(schedule.changed_at + interval, schedule.retry_at)
                     wait_seconds = min(5.0, max(0.25, due_at - time.monotonic()))
-            if live_audio:
-                wait_seconds = min(wait_seconds, 0.5)
+            if live_audio and audio_changes is None:
+                wait_seconds = min(wait_seconds, 1.0)
             sock = getattr(server, "socket", None)
             if isinstance(sock, socket.socket):
                 try:
-                    select.select([sock], [], [], wait_seconds)
+                    ready_fds, _, _ = select.select([sock, wake_r], [], [], wait_seconds)
+                    if wake_r in ready_fds:
+                        drain_wake()
                 except InterruptedError:
                     pass
             else:
-                time.sleep(wait_seconds)
+                try:
+                    ready_fds, _, _ = select.select([wake_r], [], [], wait_seconds)
+                    if wake_r in ready_fds:
+                        drain_wake()
+                except (InterruptedError, OSError):
+                    time.sleep(wait_seconds)
     finally:
         audio_stopping.set()
         stop_audio_watch()
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if server is not None: server.close()
         supervisor.close()
         for signum, handler in previous.items():

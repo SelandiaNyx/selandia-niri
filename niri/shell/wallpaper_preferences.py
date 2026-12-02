@@ -27,23 +27,24 @@ class Preferences:
 
     def build_names(self):
         owner = self.owner
-        row = Gtk.Box(spacing=8)
-        owner.playlist_page.pack_start(row, False, False, 0)
-        owner.playlist_page.reorder_child(row, 0)
-        self.names = pack(row, Gtk.ComboBoxText(), True)
+        self.names = pack(owner.playlist_selector_slot, Gtk.ComboBoxText(), True)
         self.names.connect('changed', self.switch)
-        self.name_entry = pack(owner.playlist_page, Gtk.Entry())
-        owner.playlist_page.reorder_child(self.name_entry, 1)
+        box = owner.playlist_profiles_box
+        pack(box, text(tr('PLAYLIST PROFILES', '播放集管理'), 'section-title'))
+        name_row = pack(box, Gtk.Box(spacing=8))
+        pack(name_row, Gtk.Label(label=tr('Name', '名称'), xalign=0))
+        self.name_entry = pack(name_row, Gtk.Entry(), True)
         self.name_entry.set_max_length(64)
         self.name_entry.set_placeholder_text(tr('Playlist name (1–64 characters)', '播放集名称（1–64 字）'))
         self.name_entry.set_tooltip_text(tr('Letters, numbers, spaces and _-.(); Save applies all playlist edits.', '允许汉字、字母、数字、空格和 _-.()；保存后应用所有播放集修改。'))
-        row = pack(owner.playlist_page, Gtk.Box(spacing=6))
-        owner.playlist_page.reorder_child(row, 2)
+        row = pack(box, Gtk.Box(spacing=6))
         for action, title in (('create', tr('New', '新建')), ('rename', tr('Rename', '重命名')),
                               ('duplicate', tr('Copy', '复制')), ('delete', tr('Delete', '删除'))):
-            owner.playlist_buttons.append(pack(row, button(title, lambda value=action: self.manage(value)), True))
-        pack(owner.playlist_page, text(tr('The selected playlist becomes active after Save. Unsaved drafts are retained when switching within this panel.',
-                                        '保存后，所选播放集成为当前生效的播放集；在本面板内切换会保留未保存草稿。'), 'hint'))
+            btn = pack(row, button(title, lambda value=action: self.manage(value)), True)
+            btn.get_style_context().add_class('small-button')
+            owner.playlist_buttons.append(btn)
+        pack(box, text(tr('Switch or edit profiles here, then click Save & Apply.',
+                          '在此新建、切换或重命名播放集，点击底部「保存并应用」生效。'), 'hint'))
 
     def snapshot(self):
         owner = self.owner
@@ -103,22 +104,41 @@ class Preferences:
 
     def build_editor(self):
         owner = self.owner
-        self.entries = pack(owner.playlist_page, Gtk.ListBox())
+        tab = owner.playlist_entries_tab
+
+        # Compact selected-entry toggle + weight row
+        meta_row = pack(tab, Gtk.Box(spacing=8))
+        self.entry_enabled = pack(meta_row, Gtk.CheckButton(label=tr('Entry enabled', '启用此条目')))
+        self.entry_enabled.connect('toggled', lambda widget: self.edit('enabled', widget.get_active(), redraw=False))
+        pack(meta_row, Gtk.Label(label=tr('Weight', '随机权重'), xalign=1), True)
+        self.weight = pack(meta_row, Gtk.SpinButton.new_with_range(1, 100, 1))
+        self.weight.set_tooltip_text(tr('Relative chance (1–100) in weighted random mode', '随机按权重轮播时的出现权重（1–100）'))
+        self.weight.connect('value-changed', lambda widget: self.edit('weight', widget.get_value_as_int(), redraw=False))
+
+        # Order & sort toolbar
+        for actions in ((('up', tr('Up', '上移')), ('down', tr('Down', '下移')), ('top', tr('First', '置顶')), ('remove', tr('Remove', '移除'))),
+                        (('sort-name', tr('Sort by name', '按名称排序')), ('sort-path', tr('Sort by path', '按路径排序')))):
+            row = pack(tab, Gtk.Box(spacing=6))
+            for action, title in actions:
+                btn = pack(row, button(title, lambda value=action: self.edit(value)), True)
+                btn.get_style_context().add_class('small-button')
+                owner.playlist_buttons.append(btn)
+            if len(actions) == 2:
+                clr = pack(row, button(tr('Clear All', '清空全部'), lambda: owner.playlist_clear(auto_save=True)), True)
+                clr.get_style_context().add_class('small-button')
+                owner.playlist_buttons.append(clr)
+
+        # Bounded scrollable list so 500+ wallpapers never bloat the popover
+        self.entries = Gtk.ListBox()
         self.entries.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.entries.connect('row-selected', self.select_entry)
-        row = pack(owner.playlist_page, Gtk.Box(spacing=8))
-        self.entry_enabled = pack(row, Gtk.CheckButton(label=tr('Entry enabled', '启用此条目')))
-        self.entry_enabled.connect('toggled', lambda widget: self.edit('enabled', widget.get_active(), redraw=False))
-        pack(row, text(tr('Weight (1–100)', '权重（1–100）')), True)
-        self.weight = pack(row, Gtk.SpinButton.new_with_range(1, 100, 1))
-        self.weight.connect('value-changed', lambda widget: self.edit('weight', widget.get_value_as_int(), redraw=False))
-        for actions in ((('up', tr('Up', '上移')), ('down', tr('Down', '下移')), ('top', tr('First', '置顶'))),
-                        (('sort-name', tr('Sort by name', '按名称排序')), ('sort-path', tr('Sort by path', '按路径排序')), ('remove', tr('Remove entry', '移除此条')))):
-            row = pack(owner.playlist_page, Gtk.Box(spacing=6))
-            for action, title in actions: owner.playlist_buttons.append(pack(row, button(title, lambda value=action: self.edit(value)), True))
-
-        # Controls precede long lists; keep one vertical page scroller.
-        owner.playlist_page.reorder_child(self.entries, -1)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_shadow_type(Gtk.ShadowType.IN)
+        scroll.set_min_content_height(220)
+        scroll.set_max_content_height(260)
+        scroll.add(self.entries)
+        pack(tab, scroll, True)
 
     def select_entry(self, _list, row):
         if self.loading: return
@@ -162,29 +182,27 @@ class Preferences:
                 row.get_child().set_text(('✓ ' if item.get('enabled', True) else '− ') + self.title(item) + ' · ' + str(item.get('weight', 1)))
 
     def build_playback(self, settings):
-        owner = self.owner
-        display_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        pack(display_box, text(tr('Display mode and transitions', '显示模式与过渡'), 'section-title'))
-        row = pack(display_box, Gtk.Box(spacing=8))
-        self.display = pack(row, Gtk.ComboBoxText(), True)
+        # Global default alignment & static fade transitions are mounted inside Settings -> General
+        # via WallpaperSettingsView.attach_transition_controls(self); Age Rating filter lives exclusively
+        # in the left FilterSidebar; per-wallpaper Alignment/Audio/Video/Scene/Presets live in
+        # WallpaperInspectorPanel — zero duplication anywhere!
+        self.display = Gtk.ComboBoxText()
         for mode, title in zip(options.MODES, (tr('Fill', '填充'), tr('Cover', '覆盖'), tr('Stretch', '拉伸'), tr('Fit', '完整显示'), tr('Center', '居中'), tr('Tile', '平铺'))):
             self.display.append(mode, title)
         self.display.set_active_id(settings['display']['mode'])
-        self.transition = pack(row, Gtk.ComboBoxText(), True)
-        for mode, title in (('instant', tr('Instant', '瞬间切换')), ('fade', tr('Crossfade', '淡入淡出'))): self.transition.append(mode, title)
-        self.transition.set_active_id(settings['display']['transition'])
-        row = pack(display_box, Gtk.Box(spacing=8))
-        pack(row, text(tr('Fade duration (seconds, 0.1–10)', '过渡时长（秒，0.1–10）')), True)
-        self.duration = pack(row, Gtk.SpinButton.new_with_range(.1, 10, .1)); self.duration.set_digits(1)
-        self.duration.set_value(settings['display']['duration'])
-        owner.playlist_buttons.append(pack(display_box, button(tr('Save display settings', '保存显示设置'), self.save_display)))
-        self.capabilities = pack(display_box, text('', 'hint'))
-        self.capabilities.set_max_width_chars(35)
-        for widget in (self.display, self.transition, self.duration): widget.connect('changed' if isinstance(widget, Gtk.ComboBoxText) else 'value-changed', lambda *_: self.update_notice())
 
-        rating_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        pack(rating_box, text(tr('Age ratings', '年龄分级'), 'section-title'))
-        self.rating_filter = pack(rating_box, Gtk.ComboBoxText())
+        self.transition = Gtk.ComboBoxText()
+        for mode, title in (('instant', tr('Instant', '瞬间切换')), ('fade', tr('Crossfade', '淡入淡出'))):
+            self.transition.append(mode, title)
+        self.transition.set_active_id(settings['display']['transition'])
+        self.duration = Gtk.SpinButton.new_with_range(.1, 10, .1)
+        self.duration.set_digits(1)
+        self.duration.set_value(settings['display']['duration'])
+        self.capabilities = text('', 'hint')
+        for widget in (self.display, self.transition, self.duration):
+            widget.connect('changed' if isinstance(widget, Gtk.ComboBoxText) else 'value-changed', lambda *_: self.update_notice())
+
+        self.rating_filter = Gtk.ComboBoxText()
         for key, title in (('all', tr('All ratings', '全部')),
                            ('everyone', tr('Everyone · All ages', 'Everyone · 全年龄')),
                            ('pg13', tr('PG13 · Teens', 'PG13 · 青少年')),
@@ -195,14 +213,8 @@ class Preferences:
         if initial_choice == 'custom':
             self.rating_filter.append('custom', tr('Saved filter', '已保存筛选'))
         self.rating_filter.set_active_id(initial_choice)
-        self.rating_summary = pack(rating_box, text('', 'hint'))
-        self.rating_summary.set_max_width_chars(35)
-        owner.playlist_buttons.append(pack(rating_box, button(tr('Save age filter', '保存分级过滤'), self.save_filter)))
+        self.rating_summary = text('', 'hint')
 
-        owner.playback.pack_start(display_box, False, False, 0)
-        owner.playback.reorder_child(display_box, 1)
-        owner.playback.pack_start(rating_box, False, False, 0)
-        owner.playback.reorder_child(rating_box, 2)
         self.update_rating(self.owner.selected)
         self.update_notice()
 
@@ -273,6 +285,8 @@ class Preferences:
                 return
         def done(result):
             self.filters = result
+            if hasattr(self.owner, 'filter_sidebar'):
+                self.owner.filter_sidebar.sync_rating_filter(result)
             self.owner.filter_changed()
         self.commit(lambda: backend.configure_rating_filter(value, confirm_mature=confirmation), done)
 

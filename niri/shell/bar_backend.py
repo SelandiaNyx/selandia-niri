@@ -12,8 +12,9 @@ import tempfile
 import threading
 import time
 import hashlib
-from appearance import BASE, load_settings, mascot_asset
+from appearance import BASE, load_settings
 import component_preferences
+import domain_art
 import i18n
 from i18n import tr
 import eww_input
@@ -100,8 +101,10 @@ def render(monitors, *, size=12):
              'can_next':False,'can_previous':False,'can_toggle':False,'media':False,'playing':False,'player':'','progress':0,'has_progress':False,
              'volume':0,'has_audio':False,'muted':False,'brightness':0,'has_brightness':False,
              'clock':'','clock_short':'','clock_time':'','clock_date':'','app_name':tr('Desktop','桌面'),'window_title':tr('No focused window','没有当前窗口'),'app_id':'','window_id':None,'workspaces':{key:[] for key,_ in monitors},'network':'','battery':'','bt_on':False,'bt_icon':'󰂲','bt_tooltip':tr('Bluetooth','蓝牙'),
+             'perf_mode':'balanced','perf_icon':'󰾅','perf_label':tr('Bal','平衡'),'perf_title':tr('Balanced','平衡模式'),'perf_desc':'','perf_auto':True,'perf_auto_tag':'AUTO','perf_tooltip':tr('Performance mode','性能模式'),
+             'bar_show_perf':True,'bar_show_telemetry':True,'bar_show_network':True,'bar_show_bt':True,'bar_show_tray':True,'island_show_date':True,
              'cpu_text':'—','memory_text':'—','network_text':'—','temperature_text':'—','gpu_text':'—','metrics_detail':'','metrics_available':False,
-             'notification_icon':'dialog-information-symbolic','reduced':load_settings()['reduced_motion'],'tray':False}
+             'notification_icon':'dialog-information-symbolic','notification_app':'NOTIFICATION','reduced':load_settings()['reduced_motion'],'tray':False}
     lines=['(deflisten state :initial '+q(json.dumps(initial))+' '+q(bridge+' listen')+')'];names=[]
     for index,(monitor,width) in enumerate(monitors):
         g=geometry(width,size);narrow=g['compact'];very_narrow=width<900;key=q(monitor)
@@ -109,7 +112,7 @@ def render(monitors, *, size=12):
             names.append(name)
             geometry=node('geometry',{'anchor':q(anchor),'x':q('0px' if anchor=='top center' else '12px'),'y':q('12px'),'width':q(str(width)+'px'),'height':q(str(g['height'])+'px')})
             return node('defwindow '+name,{'monitor':str(index),'namespace':q(namespace),'stacking':q('fg'),'focusable':'false','exclusive':'false','resizable':'true','geometry':geometry},content)
-        workspace='(for item in {state.workspaces['+key+']} '+node('button',{'class':'{item.active ? "workspace active" : "workspace"}','onclick':q(bridge+' workspace ${item.id}'),'timeout':q('5s'),'tooltip':'{item.name}'},label('{item.name}',**{'limit-width':'2' if narrow else '3'}))+')'
+        workspace='(for item in {state.workspaces['+key+']} '+node('button',{'class':'{item.active ? "workspace active" : "workspace"}','onclick':q(bridge+' workspace ${item.id}'),'timeout':q('5s'),'tooltip':'{item.name}'},box(label('{item.name}',**{'limit-width':'2' if narrow else '3'}),label(q('•'),**{'class':q('ws-dot'),'visible':'{item.active}'}),spacing='2'))+')'
         workspaces_box=wheel(bridge+' workspace-step {}',box(workspace,spacing='3' if narrow else '6'))
         segment=q('segment compact' if narrow else 'segment')
         is_zh=i18n.get_language().startswith('zh')
@@ -119,11 +122,11 @@ def render(monitors, *, size=12):
                                    'onrightclick':q('niri msg action toggle-window-floating'),
                                    'onmiddleclick':q('niri msg action close-window'),
                                    'timeout':q('5s'),'tooltip':'{state.window_title}'},
-                         box(label(q('●'),**{'class':q('app-dot')}),
-                             label('{state.app_name}',**{'class':q('app-label'),'truncate':'true','limit-width':q(app_limit),'xalign':'0'}),
+                         box(label(q('▪'),**{'class':q('app-dot')}),
+                             label('{state.app_name}',**{'class':q('app-label'),'limit-width':q(app_limit),'xalign':'0'}),
                              spacing='2'))
-        avatar_size=str(max(22,min(32,g['height']-16)))
-        avatar_path=str(mascot_asset(None,'avatar64'))
+        avatar_size=str(max(24,min(28,g['height']-16)))
+        avatar_path=str(domain_art.surface('bar'))
         launcher=node('button',{'class':q('pill launcher-btn'),'onclick':q(desktop+' launcher'),
                                 'onrightclick':q(desktop+' control'),'onmiddleclick':q(desktop+' ai'),
                                 'timeout':q('5s'),'tooltip':q(tr('Apps · Right-click Control Center · Middle-click AI','应用启动器 · 右键控制中心 · 中键AI侧栏'))},
@@ -142,12 +145,14 @@ def render(monitors, *, size=12):
         if not very_narrow:
             telemetry_items.append(resource('󰍛 RAM','{state.memory_text}',tr('Memory','内存'),'ram'))
         if not narrow:
+            telemetry_items.append(resource('󰢮 GPU','{state.gpu_text}',tr('Graphics','显卡'),'gpu'))
             telemetry_items.append(resource('󰔏 TEMP','{state.temperature_text}',tr('Temperature','温度'),'temp'))
         telemetry=node('button',{'class':q('pill resources bar-right'),'onclick':q(desktop+' system'),
                                  'onrightclick':q(desktop+' system-monitor'),
+                                 'visible':'{state.bar_show_telemetry}',
                                  'timeout':q('5s'),'tooltip':q('{state.metrics_detail}')},
             box(*telemetry_items,**{'class':q('resource-row'),'spacing':'6' if narrow else '8'}))
-        tray=(button('⋯',bridge+' tray',tr('System tray','系统托盘')) if narrow else box(node('systray',{'icon-size':'16','spacing':'4'}),**{'class':q('pill'),'tooltip':q(tr('System tray','系统托盘'))}))
+        tray=(button('⋯',bridge+' tray',tr('System tray','系统托盘')) if narrow else box(node('systray',{'icon-size':'16','spacing':'4'}),**{'class':q('pill'),'visible':'{state.bar_show_tray}','tooltip':q(tr('System tray','系统托盘'))}))
         if very_narrow:tray=node('box',{'visible':'false'})
         battery=label('{state.battery}',**{'class':q('pill battery'),'tooltip':q(tr('Battery','电池')),'visible':'false' if narrow else '{state.battery != ""}'})
         audio_btn=node('button',{'class':'{state.muted ? "pill audio-btn muted" : "pill audio-btn"}',
@@ -162,15 +167,29 @@ def render(monitors, *, size=12):
         audio=wheel(bridge+' volume-step {}',audio_btn)
         network_button=node('button',{'class':q('pill network-btn'),'onclick':q(desktop+' network'),
                                       'onrightclick':q(bridge+' toggle-wifi'),
+                                      'visible':'{state.bar_show_network}',
                                       'timeout':q('5s'),'tooltip':q('{state.metrics_detail}')},
                             box(label(q('󰖩'),**{'class':q('resource-icon')}),
                                 *( [] if narrow else [label('{state.network_text}',**{'class':q('resource-value'),'visible':'{state.network_text != "—"}'})] ),
                                 spacing='3'))
         bt_button=node('button',{'class':'{state.bt_on ? "pill bt-btn active" : "pill bt-btn"}','onclick':q(desktop+' bluetooth'),
                                  'onrightclick':q(bridge+' toggle-bluetooth'),
-                                 'timeout':q('5s'),'visible':'false' if very_narrow else 'true','tooltip':'{state.bt_tooltip}'},
+                                 'timeout':q('5s'),'visible':'false' if very_narrow else '{state.bar_show_bt}','tooltip':'{state.bt_tooltip}'},
                        label('{state.bt_icon}'))
-        hardware=box(*([] if narrow else [network_button]),bt_button,audio,battery,tray,spacing='2' if narrow else '4')
+        perf_btn=node('button',{'class':'{state.perf_mode == "gaming" ? "pill perf-btn perf-gaming" : state.perf_mode == "performance" ? "pill perf-btn perf-performance" : state.perf_mode == "eco" ? "pill perf-btn perf-eco" : "pill perf-btn perf-balanced"}',
+                                'onclick':q(bridge+' perf-cycle'),
+                                'onrightclick':q(desktop+' performance'),
+                                'onmiddleclick':q(bridge+' perf-toggle-auto'),
+                                'timeout':q('5s'),'visible':'false' if very_narrow else '{state.bar_show_perf}',
+                                'tooltip':'{state.perf_tooltip}'},
+                      box(label('{state.perf_icon}',**{'class':q('perf-pill-icon')}),
+                          *( [] if narrow else [
+                              label('{state.perf_label}',**{'class':q('perf-pill-label')}),
+                              label('{state.perf_auto_tag}',**{'class':q('perf-auto-tag'),'visible':'{state.perf_auto}'}),
+                          ] ),
+                          spacing='4'))
+        perf_control=wheel(bridge+' perf-step {}',perf_btn)
+        hardware=box(perf_control,*([] if narrow else [network_button]),bt_button,audio,battery,tray,spacing='2' if narrow else '4')
         actions=box(*([] if very_narrow else [button('󰂚',desktop+' notification-toggle',
                                                      tr('Notifications · Right-click Do Not Disturb','通知中心 · 右键切换勿扰'),
                                                      right='swaync-client --skip-wait -d',
@@ -191,13 +210,13 @@ def render(monitors, *, size=12):
                                         'onmiddleclick':q('playerctl next'),
                                         'timeout':q('5s'),
                                         'tooltip':q(tr('Media · Right-click Play/Pause · Middle-click Next · Scroll Volume','媒体 · 右键播放或暂停 · 中键下一曲 · 滚轮音量'))},
-                              label('{state.playing ? "󰎈" : "✦"}',**{'class':q('island-idle-icon')})))
+                              label('{state.playing ? "󰎈" : "◈"}',**{'class':q('island-idle-icon')})))
         idle_clock=node('button',{'class':q('island-clock'),'onclick':q(desktop+' calendar'),
                                   'onrightclick':q('swaync-client --skip-wait -d'),
                                   'timeout':q('5s'),
                                   'tooltip':q(tr('Calendar · Right-click Do Not Disturb','日历 · 右键切换勿扰'))},
                         box(label('{state.clock_time}',**{'class':q('clock-time')}),
-                            *( [] if narrow else [label('{state.clock_date}',**{'class':q('clock-date')})] ),
+                            *( [] if narrow else [label('{state.clock_date}',**{'class':q('clock-date'),'visible':'{state.island_show_date}'})] ),
                             spacing='6',valign=q('center')))
         idle=box(idle_media,idle_clock,**{'class':q('island-idle-row'),'halign':q('center'),'valign':q('center'),'spacing':'6'})
         cover=box(node('stack',{'same-size':'false','selected':'{state.cover != "" ? 0 : 1}'},
@@ -212,10 +231,21 @@ def render(monitors, *, size=12):
         slider=node('scale',{'orientation':q('h'),'min':'0','max':'100','draw-value':'false','value':'{state.kind == "brightness" ? state.brightness : state.volume}','onchange':q(bridge+' ${state.kind} {}'),'timeout':q('5s'),'active':'{state.kind == "brightness" ? state.has_brightness : state.has_audio}'})
         volume=box(label('{state.title}',**{'class':q('island-title'),'limit-width':'8' if narrow else '32','wrap':'true'}),slider,orientation=q('v'),spacing='6')
         notify_head=box(node('image',{'icon':'{state.notification_icon}','icon-size':q('large-toolbar')}),
-                        label('{state.title}',**{'class':q('island-title'),'limit-width':'8' if narrow else '34','wrap':'true','hexpand':'true','xalign':'0'}),
+                        box(label('{state.notification_app}',**{'class':q('island-eyebrow'),'xalign':'0','limit-width':'24'}),
+                            label('{state.title}',**{'class':q('island-title'),'limit-width':'8' if narrow else '34','wrap':'true','hexpand':'true','xalign':'0'}),
+                            orientation=q('v'),spacing='1',hexpand='true'),
                         button('×',bridge+' dismiss',tr('Dismiss preview','忽略')),spacing='8')
         notification=box(notify_head,label('{state.summary}',**{'class':q('island-summary'),'limit-width':'8' if narrow else '52','wrap':'true','xalign':'0'}),orientation=q('v'),spacing='6')
-        stack=node('stack',{'same-size':'false','selected':'{state.kind == "idle" ? 0 : state.kind == "media" ? 1 : state.kind == "notification" ? 3 : state.kind == "tray" ? 4 : 2}','transition':'{state.reduced ? "none" : "crossfade"}'},idle,media,volume,notification,box(node('systray',{'icon-size':'16','spacing':'4'})))
+        perf_head=box(label('{state.perf_icon}',**{'class':q('island-perf-glyph')}),
+                      label('{state.title}',**{'class':q('island-title'),'limit-width':'10' if narrow else '28','hexpand':'true','xalign':'0'}),
+                      button('⚙',desktop+' performance',tr('Open Performance tuning','打开性能调优')),spacing='8')
+        perf_pills=box(button(tr('Eco','节能'),bridge+' perf-set eco',tr('Power Saver','节能模式'),css='pill island-perf-chip'),
+                       button(tr('Bal','平衡'),bridge+' perf-set balanced',tr('Balanced','平衡模式'),css='pill island-perf-chip'),
+                       button(tr('Perf','性能'),bridge+' perf-set performance',tr('Performance','高性能'),css='pill island-perf-chip'),
+                       button(tr('Game','游戏'),bridge+' perf-set gaming',tr('Gaming','游戏模式'),css='pill island-perf-chip'),
+                       spacing='6',halign=q('center'))
+        perf_osd=box(perf_head,label('{state.summary}',**{'class':q('island-summary'),'limit-width':'10' if narrow else '48','wrap':'true','xalign':'0'}),perf_pills,orientation=q('v'),spacing='6')
+        stack=node('stack',{'same-size':'false','selected':'{state.kind == "idle" ? 0 : state.kind == "media" ? 1 : state.kind == "notification" ? 3 : state.kind == "tray" ? 4 : state.kind == "perf" ? 5 : 2}','transition':'{state.reduced ? "none" : "crossfade"}'},idle,media,volume,notification,box(node('systray',{'icon-size':'16','spacing':'4'})),perf_osd)
         animated='{round('+str(g['collapsed'])+' + (state.width - 96) * '+str(g['island']-g['collapsed'])+' / 364, 0)}'
         # Eww's width/height property setter preserves allocated_height when
         # height is omitted: dynamic width would freeze an expanded page's
@@ -245,6 +275,8 @@ def client(directory, *arguments, timeout=3):
 
 
 def open_windows(directory, names, child):
+    if not names:
+        return
     client(directory,'open-many',*names)
     deadline=time.monotonic()+15
     while time.monotonic()<deadline:
@@ -259,6 +291,17 @@ def open_windows(directory, names, child):
             except (OSError,ValueError,KeyError):pass
         time.sleep(.1)
     raise RuntimeError('Eww windows did not become ready')
+
+
+def wait_for_outputs(stopped, stopping, *, poll_interval=2.0):
+    """Wait quietly while all monitors are disconnected instead of crash-looping."""
+    while not stopping[0]:
+        current=outputs()
+        if current:
+            return current
+        if stopped.wait(poll_interval):
+            return []
+    return []
 
 
 def bridge_alive():
@@ -304,10 +347,12 @@ def run():
             runtime_info=runtime/'selandia-eww-runtime.json'
             os.replace(appearance_path,runtime_info)
             os.chmod(runtime_info,0o600)
+            previous=wait_for_outputs(stopped,stopping)
+            if stopping[0] or not previous:
+                return
             import appearance
             settings=load_settings()
             appearance.apply_settings(settings,bar='eww')
-            previous=outputs()
             text,names=render(previous,size=settings['font_size'])
             (directory/'eww.yuck').write_text(text)
             (directory/'eww.css').write_text('@import '+json.dumps(str(BASE/'theme/eww.css'))+';\n')
@@ -332,10 +377,10 @@ def run():
             while not stopping[0] and child.poll() is None:
                 if stopped.wait(1):
                     break
-                if time.monotonic()-last_check>=3:
+                if time.monotonic()-last_check>=10:
                     last_check=time.monotonic()
                     if hashlib.sha256((directory/'eww.yuck').read_bytes()).digest()!=expected:raise RuntimeError('Eww runtime configuration changed unexpectedly')
-                    if not bridge_alive():raise RuntimeError('Island event bridge stopped')
+                    if previous and not bridge_alive():raise RuntimeError('Island event bridge stopped')
                     current=outputs()
                     if current!=previous:
                         text,names=render(current,size=load_settings()['font_size'])
@@ -343,7 +388,13 @@ def run():
                         expected=hashlib.sha256(text.encode()).digest()
                         client(directory,'close-all')
                         client(directory,'reload')
-                        open_windows(directory,names,child)
+                        if names:
+                            open_windows(directory,names,child)
+                            deadline=time.monotonic()+10
+                            while not stopping[0] and not bridge_alive() and time.monotonic()<deadline:
+                                stopped.wait(.1)
+                            if not stopping[0] and not bridge_alive():
+                                raise RuntimeError('Island event bridge did not become ready')
                         previous=current
             if not stopping[0]:raise RuntimeError('Eww daemon stopped unexpectedly')
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:

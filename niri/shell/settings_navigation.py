@@ -1,4 +1,4 @@
-"""Searchable 6-group MD3 navigation drawer for Control Center 2.0."""
+"""Searchable 8-group navigation sidebar with per-category artwork preview."""
 from __future__ import annotations
 
 import gi
@@ -7,28 +7,36 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from control_widgets import icon, pack, style
+import domain_art
+from drafting_widgets import PlateWidget
 from i18n import tr
 from navigation_catalog import GROUP_LABELS, PAGES, PAGE_KEYS, SETTING_INDEX  # re-exported API
 
 
 class SettingsNavigation(Gtk.Box):
     def __init__(self, panel):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.panel = panel
         self.rows = {}
+        self.dep_badges: dict[str, Gtk.Label] = {}
         self.group_first_keys = []
         self.syncing = False
         self._reveal_source = None
         self._reveal_pending = False
         self._disposed = False
-        self._mascot_provider = Gtk.CssProvider()
+        self._active_page = "quick"
+        self._active_domain = None
+        self._skin = None
         style(self, "settings-sidebar")
-        self.set_size_request(232, -1)
+        self.set_size_request(236, -1)
+        self.set_hexpand(False)
+        self.set_halign(Gtk.Align.START)
 
-        search_row = pack(self, Gtk.Box(spacing=6))
+        search_row = pack(self, Gtk.Box(spacing=5))
         self.search = Gtk.SearchEntry()
-        self.search.set_placeholder_text(tr("Search settings…", "搜索设置或功能…"))
-        self.search.set_tooltip_text(tr("Filter pages & settings · Ctrl+F / Ctrl+K", "过滤分类与设置项 · Ctrl+F / Ctrl+K"))
+        self.search.set_placeholder_text(tr("Search pages & settings…", "搜索页面与设置项…"))
+        self.search.set_tooltip_text(tr("Filter pages & settings · / or Ctrl+F · Ctrl+K Global Search",
+                                        "筛选页面与设置项 · / 或 Ctrl+F · Ctrl+K 全局搜索"))
         pack(search_row, self.search, True)
 
         self.list = Gtk.ListBox()
@@ -48,8 +56,10 @@ class SettingsNavigation(Gtk.Box):
             extra_keywords.setdefault(page_key, []).append(" ".join((en, zh, str(subtab or ""), kw)))
 
         previous = None
+        group_idx = 0
         for key, english, chinese, glyph, group, keywords in PAGES:
             if group != previous:
+                group_idx += 1
                 self.group_first_keys.append(key)
                 heading = Gtk.ListBoxRow()
                 heading.is_header = True
@@ -57,7 +67,7 @@ class SettingsNavigation(Gtk.Box):
                 heading.set_selectable(False)
                 heading.set_activatable(False)
                 english_group, chinese_group = GROUP_LABELS.get(group, (group, group))
-                group_label = Gtk.Label(label="✦  " + tr(english_group, chinese_group), xalign=0)
+                group_label = Gtk.Label(label=f"{group_idx:02d} · " + tr(english_group, chinese_group), xalign=0)
                 group_label.get_style_context().add_class("nav-group")
                 heading.add(group_label)
                 self.list.add(heading)
@@ -66,14 +76,13 @@ class SettingsNavigation(Gtk.Box):
             row.key = key
             row.search_text = " ".join((key, english, chinese, keywords, *extra_keywords.get(key, ()))).casefold()
             row.group = group
-            content = Gtk.Box(spacing=10)
-            pack(content, icon(glyph, 18))
-            label = Gtk.Label(label=tr(english, chinese), xalign=0)
-            label.set_ellipsize(Pango.EllipsizeMode.NONE)
-            label.set_line_wrap(True)
-            label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            label.set_max_width_chars(18)
-            pack(content, label, True)
+            content = Gtk.Box(spacing=8)
+            pack(content, icon(glyph, 16))
+            lbl = Gtk.Label(label=tr(english, chinese), xalign=0)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.set_max_width_chars(18)
+            pack(content, lbl, True)
+
             row.add(content)
             row.set_tooltip_text(tr(english, chinese))
             self.rows[key] = row
@@ -85,12 +94,13 @@ class SettingsNavigation(Gtk.Box):
         self.empty.set_no_show_all(True)
         pack(self, self.empty)
 
-        self.mascot_box = Gtk.Box()
-        style(self.mascot_box, "nav-mascot")
-        self.mascot_box.set_can_focus(False)
-        self.mascot_box.get_style_context().add_provider(self._mascot_provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
-        self.refresh_mascot()
-        pack(self, self.mascot_box)
+        # Bottom Cairo domain plate (236x292 target on full-size windows; compact on short test windows)
+        avail_h = getattr(panel, "available_height", 0)
+        plate_h = 256 if avail_h >= 740 else 204
+        self.plate = PlateWidget(width=208, height=plate_h)
+        self.mascot_box = self.plate  # Backward-compatible attribute for narrow-window hide
+        self.update_plate("quick", force=True)
+        pack(self, self.plate)
 
         self.list.set_filter_func(self.matches)
         self.search.connect("search-changed", self.filter)
@@ -102,23 +112,25 @@ class SettingsNavigation(Gtk.Box):
         self.list.connect("size-allocate", self._on_list_allocate)
         self.connect("destroy", self.dispose)
 
+    def refresh_dep_badges(self, *, installed_pkgs: set[str] | None = None):
+        """Sidebar stays clean & uncluttered; missing software is prompted inline per feature card."""
+        return None
+
+    def update_plate(self, page_key: str, *, force: bool = False):
+        """Swap the bottom category artwork card whenever the active group changes."""
+        self._active_page = page_key
+        g_idx, domain, g_en, g_zh = domain_art.group_meta(page_key)
+        if not force and domain == self._active_domain:
+            return
+        self._active_domain = domain
+        path = domain_art.card_for(page_key, self._skin)
+        caption = tr(g_en, g_zh)
+        self.plate.set_image(path, caption, f"{g_idx:02d}")
+
     def refresh_mascot(self, skin: str | None = None):
-        """Update sidebar Gemini mascot artwork to match the user's chosen skin."""
-        try:
-            from appearance import mascot_asset
-            path = mascot_asset(skin, "full")
-            if path.is_file():
-                uri = path.as_uri()
-                sparkle = (path.parent / "star-sparkle.svg").as_uri()
-                css = (
-                    f".nav-mascot {{ background-image: url('{uri}'), url('{sparkle}'); "
-                    f"background-repeat: no-repeat, no-repeat; "
-                    f"background-position: center bottom, 92% 10%; "
-                    f"background-size: contain, 20px 20px; }}"
-                )
-                self._mascot_provider.load_from_data(css.encode())
-        except Exception:
-            pass
+        """Update Overview sidebar artwork when the user changes artwork style."""
+        self._skin = skin
+        self.update_plate(self._active_page, force=True)
 
     def _on_search_key(self, _entry, event):
         if event.keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
@@ -190,6 +202,7 @@ class SettingsNavigation(Gtk.Box):
         self.syncing = True
         self.list.select_row(row)
         self.syncing = False
+        self.update_plate(key)
         self._reveal_pending = True
         self.schedule_reveal()
         if focus:

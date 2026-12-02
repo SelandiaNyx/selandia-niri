@@ -1,0 +1,8 @@
+// Selandia Niri · Session Startup & Global Compositor Defaults
+spawn-sh-at-startup "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/start-session\""
+screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}

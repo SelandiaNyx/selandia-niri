@@ -95,14 +95,24 @@ def validate_settings(group, values):
 _KDL_TOKEN = re.compile(r'(?P<block>/\*.*?\*/)|(?P<comment>//[^\n]*)|(?P<raw>r(?P<hash>\#*)".*?"(?P=hash))|(?P<string>"(?:\\.|[^"\\])*")|(?P<newline>\n)|(?P<space>[^\S\n]+)|(?P<symbol>[{};])|(?P<word>[^\s{};]+)', re.S)
 
 
-def _nodes(contents):
+def parse_nodes(contents, *, include_lines=False):
     """Read Niri nodes without interpreting their arguments; retain unknown nodes.
 
     This scanner handles comments, quoted/raw strings and nested blocks. It is
     deliberately not a KDL validator: the installed Niri parser validates writes.
+    When ``include_lines=True``, every returned node dict also contains a
+    1-based ``line`` integer pointing at the node's first token.
     """
-    tokens = [(match.lastgroup, match.group()) for match in _KDL_TOKEN.finditer(contents)
-              if match.lastgroup not in ("space", "block", "comment")]
+    tokens = []
+    line = 1
+    for match in _KDL_TOKEN.finditer(contents):
+        kind = match.lastgroup
+        val = match.group()
+        start_line = line
+        if "\n" in val:
+            line += val.count("\n")
+        if kind not in ("space", "block", "comment"):
+            tokens.append((kind, val, start_line))
     index = 0
 
     def parse():
@@ -117,6 +127,7 @@ def _nodes(contents):
                 index += 1
                 break
             head = []
+            node_line = tokens[index][2]
             while index < len(tokens) and tokens[index][1] not in ("\n", ";", "{", "}"):
                 head.append(tokens[index][1])
                 index += 1
@@ -127,11 +138,18 @@ def _nodes(contents):
             if head:
                 disabled = head[0] == "/-" or head[0].startswith("/-")
                 if not disabled:
-                    nodes.append({"name": head[0], "head": head, "children": children})
+                    entry = {"name": head[0], "head": head, "children": children}
+                    if include_lines:
+                        entry["line"] = node_line
+                    nodes.append(entry)
             elif index < len(tokens) and tokens[index][1] not in ("}", "\n", ";"):
                 index += 1
         return nodes
     return parse()
+
+
+def _nodes(contents):
+    return parse_nodes(contents, include_lines=False)
 
 
 def _render_node(node, indent=0):

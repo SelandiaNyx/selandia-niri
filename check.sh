@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-set -u
+set -uo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 check_language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
-if [[ -f "$root/niri/shell/i18n.py" ]] && command -v python3 >/dev/null; then
-    selected=$(timeout --kill-after=2s 3s python3 -B "$root/niri/shell/i18n.py" language 2>/dev/null) && check_language=$selected
-fi
 tr() { if [[ "$check_language" == zh* ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 if ! command -v timeout >/dev/null; then
     printf '%s\n' "$(tr 'Missing timeout (coreutils)' '缺少 timeout（coreutils）')" >&2
     exit 1
+fi
+if [[ -f "$root/niri/shell/i18n.py" ]] && command -v python3 >/dev/null; then
+    selected=$(timeout --kill-after=2s 3s python3 -B "$root/niri/shell/i18n.py" language 2>/dev/null) && check_language=$selected
 fi
 mode=${1:-all}
 if [[ "$#" -gt 1 || ( "$mode" != all && "$mode" != --config && "$mode" != --tests ) ]]; then
@@ -17,15 +17,12 @@ if [[ "$#" -gt 1 || ( "$mode" != all && "$mode" != --config && "$mode" != --test
 fi
 failed=0
 
-# The project's own test suite is part of the self-check; --config stays fast
-# because the installer and the smoke test call it on every run.
 run_tests() {
     printf '\n%s\n' "$(tr 'Unit tests' '单元测试')"
     if ! command -v python3 >/dev/null; then
         printf '%s\n' "$(tr 'Missing Python 3' '缺少 Python 3')" >&2
         return 1
     fi
-    # The suite takes ~50s; 180s bounds the entire private process group.
     ( cd -- "$root" && timeout --kill-after=2s 180s python3 -B tools/run_tests.py discover -s tests )
 }
 printf '\n%s\n' "$(tr 'Configuration validation' '配置校验')"
@@ -34,13 +31,6 @@ if command -v "${NIRI_BIN:-niri}" >/dev/null; then
     timeout --kill-after=2s 5s "${NIRI_BIN:-niri}" validate -c "$root/niri/preview.kdl" || failed=1
 else
     printf '%s\n' "$(tr 'Missing niri; run ./install.sh.' '缺少 niri；请运行 ./install.sh。')"
-    failed=1
-fi
-if command -v fuzzel >/dev/null; then
-    timeout --kill-after=2s 5s fuzzel --check-config --config "$root/niri/fuzzel/fuzzel.ini" || failed=1
-    timeout --kill-after=2s 5s fuzzel --check-config --config "$root/niri/theme/fuzzel.ini" || failed=1
-else
-    printf '%s\n' "$(tr 'Missing fuzzel' '缺少 fuzzel')"
     failed=1
 fi
 if command -v python3 >/dev/null; then
@@ -62,6 +52,7 @@ for path in sorted((root / "niri").rglob("*.json")):
     print(tr("JSON OK:", "JSON 校验通过："), path.relative_to(root))
 
 shells = sorted(root.glob("*.sh"))
+shells += [path for path in sorted((root / "tools").glob("*.sh")) if path.is_file()]
 shells += [path for path in sorted((root / "niri/scripts").glob("*"))
            if path.is_file() and (lines := path.read_text().splitlines()) and "bash" in lines[0]]
 for path in shells:
@@ -74,7 +65,6 @@ print(tr("Shell syntax OK: {} files", "Shell 语法检查通过：{} 个文件")
 
 python_files = sorted(path for directory in ("tools", "tests", "niri/shell")
                       for path in (root / directory).rglob("*.py"))
-# Explicit destinations keep __pycache__ out of the live linked configuration.
 with tempfile.TemporaryDirectory(prefix="selandia-check-") as temporary:
     for index, path in enumerate(python_files):
         py_compile.compile(str(path), cfile=str(Path(temporary) / f"{index}.pyc"), doraise=True)
@@ -82,8 +72,6 @@ if shutil.which("ruff"):
     subprocess.run(["ruff", "check", "--quiet", "--select=F,E9", *map(str, python_files)], check=True, timeout=15)
 print(tr("Python syntax OK: {} files", "Python 语法检查通过：{} 个文件").format(len(python_files)))
 
-# This import probe creates no UI and does not need an accessibility connection.
-# Scope the override to this short process; desktop accessibility remains enabled.
 import os
 os.environ["NO_AT_BRIDGE"] = "1"
 import gi
@@ -96,8 +84,13 @@ assert callable(cairo.Region), tr("Static crossfade requires python-cairo", "静
 assert Gtk.MAJOR_VERSION == 3
 assert any("svg" in item.get_extensions() for item in GdkPixbuf.Pixbuf.get_formats()), tr("SVG wallpaper support requires librsvg", "SVG 壁纸支持需要 librsvg")
 print(tr("GTK 3 + GtkLayerShell + SVG support OK", "GTK 3、GtkLayerShell 及 SVG 壁纸依赖正常"))
+gtk3_css_errs = []
 for filename in ("shell/style.css", "theme/panel.css", "shell/control_center.css", "theme/eww.css"):
-    Gtk.CssProvider().load_from_path(str(root / "niri" / filename))
+    provider = Gtk.CssProvider()
+    provider.connect("parsing-error", lambda _p, _s, err, f=filename: gtk3_css_errs.append(f"{f}: {err.message}"))
+    provider.load_from_path(str(root / "niri" / filename))
+if gtk3_css_errs:
+    raise SystemExit("\n".join(gtk3_css_errs))
 subprocess.run([sys.executable, "-B", "-c",
                 "import gi,sys; gi.require_version('Gtk','4.0'); from gi.repository import Gtk; "
                 "errs=[];\n"
@@ -106,7 +99,10 @@ subprocess.run([sys.executable, "-B", "-c",
                 "    pr.connect('parsing-error', lambda _p,_s,e,f=path: errs.append(f'{f}: {e.message}'))\n"
                 "    pr.load_from_path(path)\n"
                 "if errs: sys.exit('\\n'.join(errs))",
-                str(root / "niri/theme/swaync.css"), str(root / "niri/theme/anyrun.css")], check=True, timeout=5)
+                str(root / "niri/theme/swaync.css"), str(root / "niri/theme/anyrun.css"),
+                str(root / "niri/anyrun/style.css")], check=True, timeout=5)
+anyrun_ron = (root / "niri/anyrun/config.ron").read_text(encoding="utf-8")
+assert "Config(" in anyrun_ron and anyrun_ron.count("(") == anyrun_ron.count(")"), "niri/anyrun/config.ron syntax invalid"
 import tomllib
 tomllib.loads((root / "niri/theme/alacritty.toml").read_text())
 print(tr("Theme CSS OK: GTK 3 + GTK 4", "GTK 3 与 GTK 4 主题样式校验通过"))
@@ -132,7 +128,7 @@ for cmd in eww anyrun anyrun-provider alacritty rustc; do
         failed=1
     fi
 done
-for cmd in niri xwayland-satellite fuzzel swaync swaync-client swaybg swayidle swaylock wl-copy wl-paste cliphist notify-send brightnessctl ddcutil playerctl wpctl pactl nmcli nm-applet nm-connection-editor blueman-manager fcitx5 gdbus flock xdg-open systemd-inhibit qt6ct; do
+for cmd in niri xwayland-satellite swaync swaync-client swaybg swayidle swaylock wl-copy wl-paste cliphist notify-send ddcutil playerctl wpctl pactl nmcli bluetoothctl pkexec fcitx5 gdbus flock xdg-open systemd-inhibit qt6ct; do
     if command -v "$cmd" >/dev/null; then
         printf '  %s  %s\n' "$(tr 'OK' '正常')" "$cmd"
     else
@@ -140,14 +136,15 @@ for cmd in niri xwayland-satellite fuzzel swaync swaync-client swaybg swayidle s
         failed=1
     fi
 done
-if command -v pavucontrol >/dev/null || command -v pavucontrol-qt >/dev/null; then
-    printf '  %s\n' "$(tr 'OK  audio mixer' '正常  音频混音器')"
-else
-    printf '  %s\n' "$(tr 'Missing  pavucontrol (or pavucontrol-qt)' '缺少  pavucontrol（或 pavucontrol-qt）')"
-    failed=1
+if compgen -G '/sys/class/backlight/*' >/dev/null 2>&1; then
+    if command -v brightnessctl >/dev/null; then
+        printf '  %s  brightnessctl\n' "$(tr 'OK' '正常')"
+    else
+        printf '  %s  brightnessctl\n' "$(tr 'Optional laptop backlight tool missing:' '缺少笔记本背光调节工具：')"
+    fi
 fi
 if command -v pacman >/dev/null; then
-    for pkg in xdg-desktop-portal-gnome xdg-desktop-portal-gtk polkit-kde-agent gnome-keyring fcitx5-gtk fcitx5-qt; do
+    for pkg in xdg-desktop-portal-gnome xdg-desktop-portal-gtk polkit gnome-keyring fcitx5-gtk fcitx5-qt; do
         timeout --kill-after=2s 5s pacman -Q "$pkg" || failed=1
     done
 fi
@@ -179,7 +176,6 @@ if [[ -n "${NIRI_SOCKET:-}" ]]; then
             failed=1
         fi
     done
-    # Empty timer configuration is normal; only a confirmed inhibitor means awake.
     timeout --kill-after=2s 15s python3 -B - "$root" <<'PY' || failed=1
 from pathlib import Path
 import sys

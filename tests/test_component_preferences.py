@@ -92,6 +92,56 @@ class ComponentTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'failure sentinel'):bar_backend.run()
             child.wait.assert_called_once();self.assertEqual(list(Path(temporary).iterdir()),[])
             self.assertIn('daemon exited',unavailable.call_args.args[0])
+
+    def test_open_windows_is_noop_when_no_outputs_exist(self):
+        child=Mock();child.poll.return_value=None
+        with patch.object(bar_backend,'client') as client:
+            bar_backend.open_windows(Path('/tmp/unused'),[],child)
+            client.assert_not_called()
+
+    def test_run_waits_quietly_without_crashing_when_no_outputs_connected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            handlers={}
+            def register(sig,fn):handlers[sig]=fn
+            calls={'n':0}
+            def empty_outputs():
+                calls['n']+=1
+                if calls['n']>=2:handlers[bar_backend.signal.SIGTERM]()
+                return []
+            orig_wait=bar_backend.wait_for_outputs
+            with patch.object(bar_backend.signal,'signal',side_effect=register),patch.dict(os.environ,XDG_RUNTIME_DIR=temporary),patch.object(bar_backend.component_preferences,'effective',return_value='eww'),patch.object(bar_backend.eww_input,'library',return_value=Path('/tmp/input.so')),patch.object(appearance,'apply_settings') as apply_settings,patch.object(bar_backend,'outputs',side_effect=empty_outputs),patch.object(bar_backend.subprocess,'Popen') as popen,patch.object(bar_backend,'unavailable') as unavailable,patch.object(bar_backend,'wait_for_outputs',side_effect=lambda stopped,stopping:orig_wait(stopped,stopping,poll_interval=0.01)):
+                bar_backend.run()
+            apply_settings.assert_not_called()
+            popen.assert_not_called()
+            unavailable.assert_not_called()
+
+    def test_run_survives_monitor_disconnect_and_reopens_on_reconnect(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            handlers={}
+            def register(sig,fn):handlers[sig]=fn
+            child=Mock(pid=4242);child.poll.return_value=None
+            bridge_up={'ok':True}
+            seq=iter([[('DP-6',3840)],[],[('DP-6',3840)]])
+            def next_outputs():
+                try:
+                    value=next(seq)
+                    bridge_up['ok']=bool(value)
+                    return value
+                except StopIteration:
+                    handlers[bar_backend.signal.SIGTERM]()
+                    return [('DP-6',3840)]
+            opened=[]
+            def fake_open(_dir,names,_child):opened.append(list(names))
+            clock={'t':100.0}
+            def fake_mono():
+                clock['t']+=4.0
+                return clock['t']
+            with patch.object(bar_backend.signal,'signal',side_effect=register),patch.dict(os.environ,XDG_RUNTIME_DIR=temporary),patch.object(bar_backend.component_preferences,'effective',return_value='eww'),patch.object(bar_backend.component_preferences,'health'),patch.object(bar_backend.eww_input,'library',return_value=Path('/tmp/input.so')),patch.object(appearance,'apply_settings'),patch.object(bar_backend,'outputs',side_effect=next_outputs),patch.object(bar_backend.subprocess,'Popen',return_value=child),patch.object(bar_backend,'client',return_value=Mock(returncode=0,stdout='')),patch.object(bar_backend,'open_windows',side_effect=fake_open),patch.object(bar_backend,'bridge_alive',side_effect=lambda:bridge_up['ok']),patch.object(bar_backend,'unavailable') as unavailable,patch.object(bar_backend.time,'monotonic',side_effect=fake_mono),patch.object(bar_backend.threading.Event,'wait',return_value=False):
+                bar_backend.run()
+            unavailable.assert_not_called()
+            self.assertEqual(len(opened),2)
+            self.assertEqual(opened[0],['selandia-left-0','selandia-right-0','selandia-island-0'])
+            self.assertEqual(opened[1],['selandia-left-0','selandia-right-0','selandia-island-0'])
     def test_invalid_independent_fields_keep_valid_preferences(self):
         with tempfile.TemporaryDirectory() as temporary,patch.object(c,'path',return_value=Path(temporary)/'components.json'):
             c.path().write_text(json.dumps({'bar':[],'launcher':'anyrun','terminal':'unknown'}))

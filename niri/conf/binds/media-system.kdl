@@ -1,0 +1,46 @@
+// Selandia Niri · Keybindings — Capture, Media, Performance & System
+binds {
+    // Niri 原生截图与取色（无需 grim / slurp / hyprpicker）
+    Print repeat=false hotkey-overlay-title=null { screenshot-screen write-to-disk=false show-pointer=false; }
+    Ctrl+Print repeat=false hotkey-overlay-title=null { screenshot-screen show-pointer=false; }
+    Alt+Print repeat=false hotkey-overlay-title=null { screenshot-window; }
+    Mod+Shift+S hotkey-overlay-title="交互截图（选区 / 窗口 / 屏幕）" repeat=false { screenshot; }
+    Mod+Shift+C hotkey-overlay-title="原生屏幕取色" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" color-pick"; }
+    // Niri 26.04 原生动态投屏目标控制（屏幕共享中一键切窗口 / 切整屏 / 隐私黑屏）
+    Mod+Ctrl+Shift+W hotkey-overlay-title="动态投屏：设为当前窗口" repeat=false { set-dynamic-cast-window; }
+    Mod+Ctrl+Shift+M hotkey-overlay-title="动态投屏：设为当前显示器" repeat=false { set-dynamic-cast-monitor; }
+    Mod+Ctrl+Shift+X hotkey-overlay-title="动态投屏：清空画面" repeat=false { clear-dynamic-cast-target; }
+
+    // 实时动态性能模式 & 系统控制
+    Mod+Ctrl+P hotkey-overlay-title="切换性能模式" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" perf-cycle"; }
+    Mod+Ctrl+Shift+P hotkey-overlay-title="切换自动场景性能调度" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" perf-toggle-auto"; }
+    Mod+Ctrl+R hotkey-overlay-title="重载桌面组件" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" reload"; }
+    Mod+J repeat=false hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" bar-toggle"; }
+    Mod+Ctrl+I hotkey-overlay-title="保持唤醒" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" idle-toggle"; }
+    Mod+L hotkey-overlay-title="锁屏" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" lock"; }
+    Ctrl+Alt+Delete hotkey-overlay-title="电源菜单" repeat=false { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" power"; }
+
+    // 显示器防黑屏主动唤醒
+    XF86PowerOff allow-when-locked=true repeat=false hotkey-overlay-title="亮屏" { spawn "niri" "msg" "action" "power-on-monitors"; }
+    Mod+Ctrl+F12 allow-when-locked=true repeat=false hotkey-overlay-title="恢复显示输出" { spawn "niri" "msg" "action" "power-on-monitors"; }
+
+    // 音频、亮度与媒体键
+    XF86AudioRaiseVolume allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" volume up"; }
+    XF86AudioLowerVolume allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" volume down"; }
+    XF86AudioMute allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" volume mute"; }
+    XF86AudioMicMute allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" volume mic"; }
+    XF86MonBrightnessUp allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" brightness up"; }
+    XF86MonBrightnessDown allow-when-locked=true hotkey-overlay-title=null { spawn-sh "\"${XDG_CONFIG_HOME:-$HOME/.config}/niri/scripts/desktop\" brightness down"; }
+    XF86AudioPlay allow-when-locked=true hotkey-overlay-title=null { spawn "playerctl" "play-pause"; }
+    XF86AudioPause allow-when-locked=true hotkey-overlay-title=null { spawn "playerctl" "play-pause"; }
+    XF86AudioNext allow-when-locked=true hotkey-overlay-title=null { spawn "playerctl" "next"; }
+    XF86AudioPrev allow-when-locked=true hotkey-overlay-title=null { spawn "playerctl" "previous"; }
+    XF86AudioStop allow-when-locked=true hotkey-overlay-title=null { spawn "playerctl" "stop"; }
+    Mod+Shift+N hotkey-overlay-title=null { spawn "playerctl" "next"; }
+    Mod+Shift+B hotkey-overlay-title=null { spawn "playerctl" "previous"; }
+    Mod+Shift+P hotkey-overlay-title=null { spawn "playerctl" "play-pause"; }
+
+    // 会话安全快捷键
+    Mod+Escape allow-inhibiting=false hotkey-overlay-title=null { toggle-keyboard-shortcuts-inhibit; }
+    Mod+Shift+Escape hotkey-overlay-title="退出 Niri（确认对话框）" repeat=false { quit; }
+}

@@ -4,8 +4,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 DEFAULTS = {"muted": False, "volume": 50}
+_STREAM_STATE_KEYS = {
+    "video": ("Output/Audio:application.name:mpv",),
+    "scene": ("Output/Audio:application.name:linux-wallpaperengine",),
+    "web": ("Output/Audio:application.name:linux-wallpaperengine",),
+}
 
 
 def validate(value=None):
@@ -25,13 +31,86 @@ def environment():
     return dict(os.environ, PULSE_SERVER=os.environ.get("PULSE_SERVER") or f"unix:{runtime}/pulse/native")
 
 
-def available():
+def available(*, wait_kind=None, timeout=3.0):
     if not shutil.which("pactl"):
         return False
     try:
-        return subprocess.run(["pactl", "info"], env=environment(), capture_output=True, timeout=1.5).returncode == 0
+        if subprocess.run(["pactl", "info"], env=environment(), capture_output=True, timeout=1.5).returncode != 0:
+            return False
     except (OSError, subprocess.SubprocessError):
         return False
+    if wait_kind in _STREAM_STATE_KEYS:
+        wait_for_sinks(wait_kind, timeout=timeout)
+    return True
+
+
+def saved_stream_target(kind="video"):
+    """Read WirePlumber's saved target sink for this wallpaper backend, if any."""
+    keys = _STREAM_STATE_KEYS.get(kind, ())
+    if not keys:
+        return None
+    state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "wireplumber/stream-properties"
+    try:
+        if state.stat().st_size > 2_000_000:
+            return None
+        lines = state.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return None
+    for prefix in keys:
+        head = prefix + "="
+        for line in lines:
+            if not line.startswith(head):
+                continue
+            try:
+                data = json.loads(line[len(head):])
+            except ValueError:
+                continue
+            target = data.get("target") if isinstance(data, dict) else None
+            if isinstance(target, str) and target:
+                return target
+    return None
+
+
+def _active_sinks():
+    result = subprocess.run(["pactl", "list", "short", "sinks"], env=environment(),
+                            capture_output=True, text=True, timeout=1.5)
+    if result.returncode != 0:
+        return None
+    sinks = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1]:
+            sinks.add(parts[1])
+    return sinks
+
+
+def wait_for_sinks(kind="video", *, timeout=3.0, poll_interval=0.1):
+    """Wait briefly until PipeWire/WirePlumber exposes hardware sinks (and any saved target).
+
+    Prevents a cold-login race where mpvpaper creates its stream before WirePlumber
+    finishes probing PCI/USB ALSA devices, causing state-stream.lua to miss its
+    saved target sink and fall back to the default sink.
+    """
+    if not shutil.which("pactl"):
+        return False
+    expected = saved_stream_target(kind)
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            sinks = _active_sinks()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if sinks is None:
+            return False
+        if expected:
+            if expected in sinks:
+                return True
+        elif any(name != "auto_null" for name in sinks):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(poll_interval, remaining))
 
 
 def runtime_path():

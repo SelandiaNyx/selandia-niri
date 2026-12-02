@@ -96,17 +96,17 @@ with open(sys.argv[4], "w") as stream:
     def cleanup(self):
         for unit in reversed(self.units):
             systemctl("stop", unit + ".service")
+        for record in self.records:
+            key, _ = locker.paths(self.runtime, record["display"])
+            systemctl("stop", f"selandia-lock@{key}.service")
+            for suffix in (".json", ".request", ".lock", ".log"):
+                Path(self.runtime, "selandia-lock-" + key + suffix).unlink(missing_ok=True)
         for pid_file in self.pid_files.values():
             if pid_file.exists():
                 try:
                     os.kill(int(pid_file.read_text()), 15)
                 except (ProcessLookupError, ValueError):
                     pass
-        for record in self.records:
-            key, _ = locker.paths(self.runtime, record["display"])
-            systemctl("stop", f"selandia-lock@{key}.service")
-            for suffix in (".json", ".request", ".lock", ".log"):
-                Path(self.runtime, "selandia-lock-" + key + suffix).unlink(missing_ok=True)
 
     def trigger(self, display, name):
         """Run the real lock from inside a transient test-only service unit."""
@@ -158,6 +158,26 @@ with open(sys.argv[4], "w") as stream:
         for component in ("idle", "sleep-lock", "waybar"):
             with self.subTest(component=component):
                 self.assertNotIn(f"selandia-niri@{component}.service", cgroup)
+
+    def test_crashed_locker_auto_recovers_with_new_confirmed_pid(self):
+        """If the locker dies abnormally (e.g. SIGKILL), systemd restarts it automatically."""
+        import signal
+        import time
+        _unit, report = self.trigger(self.displays[0], "crash")
+        old_record = report["record"]
+        key, prefix = locker.paths(self.runtime, old_record["display"])
+        record_path = prefix.with_suffix(".json")
+        os.kill(old_record["pid"], signal.SIGKILL)
+        recovered = None
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            cur = locker.read_record(record_path)
+            if cur and cur.get("pid") != old_record["pid"] and locker.confirmed(cur, old_record["display"]):
+                recovered = cur
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(recovered, "selandia-lock@ unit did not auto-restart after SIGKILL")
+        self.assertIn(f"selandia-lock@{key}.service", cgroup_of(recovered["pid"]))
 
 
 if __name__ == "__main__":

@@ -16,7 +16,23 @@ ENV = dict(os.environ, LC_ALL="C")
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
 _PORT_RE = re.compile(r"^(?:[1-9][0-9]{0,4}(?::[1-9][0-9]{0,4})?)$")
-_ALLOWED_BINARIES = frozenset({"systemctl", "hostnamectl", "ufw", "paccache", "pacman"})
+_ALLOWED_BINARIES = frozenset({
+    "systemctl", "hostnamectl", "ufw", "paccache", "pacman", "sysctl", "tailscale",
+    "install", "cp",
+})
+_ALLOWED_SYSCTL_INT: dict[str, tuple[int, int]] = {
+    "vm.swappiness": (1, 200),
+}
+_ALLOWED_SYSTEM_CONFIGS = frozenset({
+    "/etc/modprobe.d/xe-display-stability.conf",
+    "/etc/udev/rules.d/99-intel-arc-no-runtime-pm.rules",
+    "/etc/systemd/zram-generator.conf",
+    "/etc/default/earlyoom",
+    "/etc/default/scx",
+    "/etc/sysctl.d/99-selandia-tuning.conf",
+    "/etc/sysctl.d/99-selandia-zram.conf",
+    "/etc/bluetooth/main.conf",
+})
 
 
 def available() -> bool:
@@ -42,12 +58,31 @@ def run_privileged(argv: list[str], *, timeout: int = 30) -> str:
     return result.stdout.strip()
 
 
-def systemctl_system(action: str, unit: str) -> str:
+def systemctl_system(action: str, unit: str, *, now: bool = False) -> str:
     if action not in ("start", "stop", "restart", "enable", "disable"):
         raise ValueError(tr("Unsupported systemd action", "不支持的服务操作"))
     if not _UNIT_RE.fullmatch(unit):
         raise ValueError(tr("Invalid systemd unit name", "无效的 systemd 单元名称"))
-    return run_privileged(["systemctl", action, "--", unit])
+    cmd = ["systemctl", action]
+    if now and action in ("enable", "disable"):
+        cmd.append("--now")
+    cmd.extend(["--", unit])
+    return run_privileged(cmd)
+
+
+def set_sysctl(key: str, value: int) -> str:
+    """Apply an allow-listed integer sysctl value live via pkexec."""
+    if key not in _ALLOWED_SYSCTL_INT:
+        raise ValueError(tr("Disallowed sysctl parameter", "不允许修改该内核参数"))
+    low, high = _ALLOWED_SYSCTL_INT[key]
+    val = int(value)
+    if not (low <= val <= high):
+        raise ValueError(tr(f"Value out of safe range ({low}..{high})", f"参数超出安全范围（{low}..{high}）"))
+    return run_privileged(["sysctl", "-w", f"{key}={val}"])
+
+
+def tailscale_toggle(enable: bool) -> str:
+    return run_privileged(["tailscale", "up" if enable else "down"], timeout=20)
 
 
 def set_hostname(hostname: str) -> str:
@@ -87,3 +122,33 @@ def clean_pacman_cache() -> str:
     if shutil.which("paccache"):
         return run_privileged(["paccache", "-rk2"], timeout=60)
     return run_privileged(["pacman", "-Sc", "--noconfirm"], timeout=60)
+
+
+def write_system_config(target_path: str, content: str) -> str:
+    """Safely write an allow-listed /etc tuning file via a single pkexec ``install`` call.
+
+    User-space backups are already recorded by ``config_files_backend._create_backup()``
+    so no second privileged ``cp`` prompt is incurred.
+    """
+    import tempfile
+
+    resolved = os.path.normpath(str(target_path))
+    if resolved not in _ALLOWED_SYSTEM_CONFIGS:
+        raise ValueError(tr("This system file is protected against direct editing", "该系统文件受安全保护，禁止直接覆写"))
+    if "\x00" in content:
+        raise ValueError(tr("Binary data is not allowed in config files", "配置文件禁止包含二进制空字节"))
+
+    fd, tmp_name = tempfile.mkstemp(prefix="selandia-syscfg-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), 0o644)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        return run_privileged(["install", "-D", "-m", "0644", "--", tmp_name, resolved], timeout=25)
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+

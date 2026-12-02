@@ -168,6 +168,8 @@ class ApplicationsSettings(SettingsPage):
 class PowerSettings(SettingsPage):
     def __init__(self, panel):
         super().__init__(panel)
+        from control_widgets import card_grid, grid_add
+        from omni_ui import bento_card, omni_combo, omni_slider, omni_switch
         self.spins = {}
         runtime = self.card(tr("Current power state", "当前电源状态"))
         self.runtime_label = pack(runtime, text(tr("Checking…", "检测中…"), "section-title"))
@@ -197,8 +199,18 @@ class PowerSettings(SettingsPage):
         pack(card, button(tr("Apply timeouts", "应用超时设置"), self.apply))
         pack(self, button(tr("Lock now", "立即锁屏"), lambda: panel.desktop("lock")))
         pack(self, button(tr("Session and power actions", "注销、重启与关机"), lambda: panel.desktop("power")))
-        pack(self, text(tr("Power profile and temporary stay-awake controls are in Overview.",
-                           "电源性能模式和临时保持唤醒开关位于总览。"), "hint"))
+
+        # Lockscreen (SwayLock) Card
+        lock_card = bento_card(tr("LOCKSCREEN (SWAYLOCK)", "锁屏设置（SwayLock）"),
+                               tr("Updates theme/swaylock.conf wallpaper background and failed-attempt indicator",
+                                  "配置 theme/swaylock.conf 的锁屏壁纸背景与密码错误次数显示"),
+                               icon_name="system-lock-screen-symbolic", live=True, requires=("swaylock",))
+        pack(lock_card, omni_switch(panel, "power.lock_blur", tr("Use themed wallpaper on lockscreen", "锁屏使用主题壁纸背景（关闭则使用纯色）"))[0])
+        pack(lock_card, omni_switch(panel, "power.lock_show_failed", tr("Show failed unlock attempt counter", "锁屏显示密码输入错误次数"))[0])
+        pack(self, lock_card)
+
+        pack(self, text(tr("Performance mode switching is available in the Top Bar, Control Center header, and Performance page.",
+                           "性能模式切换可在顶栏、控制中心标题栏与「性能」页面中操作。"), "hint"))
         pack(self, text(tr(
             "Stay awake requests a logind idle/sleep inhibitor for this Niri session. An administrator can override it; it ends when you log out.",
             "保持唤醒会在本次 Niri 会话中申请 logind 空闲与睡眠抑制锁，注销后结束；管理员操作仍可绕过。"), "hint"))
@@ -456,10 +468,7 @@ class StartupSettings(SettingsPage):
 # Standalone tools handle their own device protocols. Niri settings never invoke
 # KWin/Plasma-only display, shortcut, workspace, or desktop-behavior modules.
 TOOLS = {
-    "network": [(("Connections", "网络连接"), ("Wi-Fi, Ethernet, VPN and DNS", "无线、有线、VPN 与 DNS"),
-                 [("nm-connection-editor",)], "network-manager-applet"),
-                (("Bluetooth", "蓝牙设备"), ("Pair devices and manage adapters", "配对设备与管理适配器"),
-                 [("blueman-manager",)], "blueman")],
+    "network": [],
     "hardware": [(("Printers", "打印机"), ("Add printers and manage print queues", "添加打印机与管理打印队列"),
                   [("system-config-printer",), ("kcmshell6", "kcm_printer_manager")], "system-config-printer"),
                  (("Disks", "磁盘"), ("Inspect disks, partitions and mount settings", "查看磁盘、分区与挂载设置"),
@@ -571,10 +580,28 @@ class NotificationSettings(SettingsPage):
     def __init__(self, panel):
         super().__init__(panel)
         import notification_history
+        from omni_ui import bento_card, omni_combo, omni_segmented, omni_slider, omni_switch
         self.history_module = notification_history
         self.saved_history_settings = {}
         self.history_items = []
         self.history_visible_count = self.HISTORY_PAGE_SIZE
+
+        # Missing packages are auto-detected inline inside each feature card.
+
+        # 0. Focus Modes & Notification Behavior Card (live via SwayNC & island.py)
+        focus_card = bento_card(tr("FOCUS MODES & NOTIFICATIONS", "专注模式与通知行为"),
+                                tr("Configures SwayNC Do Not Disturb mode, notification timeout, and status island previews",
+                                   "配置 SwayNC 勿扰模式、通知弹窗超时与顶部状态岛预览"),
+                                icon_name="notifications-disabled-symbolic", live=True, requires=("swaync",))
+        pack(focus_card, omni_segmented(panel, "notif.focus_mode", tr("Notification focus mode", "通知专注模式"), [
+            ("off", tr("All Alerts", "全部接收")),
+            ("work", tr("Work", "工作勿扰")),
+            ("gaming", tr("Gaming", "游戏免打扰")),
+            ("sleep", tr("Sleep", "夜间勿扰")),
+        ])[0])
+        pack(focus_card, omni_slider(panel, "notif.toast_timeout", tr("Auto-dismiss timeout", "通知自动消失时长"), 2, 15, 1, unit="s")[0])
+        pack(focus_card, omni_switch(panel, "notif.island_preview", tr("Show notification preview in Dynamic Island", "在顶部灵动岛显示通知预览"))[0])
+        pack(self, focus_card)
 
         # 1. History Settings Card
         settings_card = self.card(tr("Notification history settings", "通知历史记录设置"))

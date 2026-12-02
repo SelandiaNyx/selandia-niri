@@ -57,7 +57,7 @@ def percent(value):
 class Events:
     def __init__(self):
         self.kind='idle';self.until=0;self.details={};self.tray=False;self.notification_id=None
-        self.media_dismissed=False
+        self.media_dismissed=False;self.timeout=6.0;self.notification_timeout=8.0;self.allow_notification_preview=True
 
     def receive(self,value,now):
         if not isinstance(value,dict):return
@@ -67,19 +67,26 @@ class Events:
         if action=='tray':self.tray=not self.tray;self.kind='tray';self.until=now+12;return
         if action=='show':
             kind=value.get('kind')
-            if kind not in ('volume','brightness','media'):return
+            if kind not in ('volume','brightness','media','perf'):return
             if kind=='media':self.media_dismissed=False
-            self.kind=kind;self.until=now+6;return
+            self.kind=kind;self.until=now+(min(4.0,self.timeout) if kind=='perf' else self.timeout);return
+        if action=='perf':
+            self.kind='perf';self.until=now+min(4.5,self.timeout)
+            self.details={k:v for k,v in value.items() if k.startswith('perf_')}
+            return
         if action=='notification-close':
             if self.kind=='notification' and self.notification_id==value.get('notification_id'):
                 self.kind='idle';self.until=0;self.details={};self.notification_id=None
             return
         if action=='notification':
-            duration=value.get('duration',8)
-            if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:duration=8
-            self.kind='notification';self.until=now+min(duration,8)
+            if not self.allow_notification_preview:return
+            limit=max(4.0,self.notification_timeout)
+            duration=value.get('duration',limit)
+            if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:duration=limit
+            self.kind='notification';self.until=now+min(duration,limit)
             self.notification_id=value.get('notification_id')
-            self.details={'title':' '.join(str(value.get('title','')).split())[:160], 'summary':' '.join(html.unescape(_HTML_TAG.sub('',str(value.get('summary','')))).split())[:320], 'notification_icon':value.get('icon') if isinstance(value.get('icon'),str) and _ICON_NAME.fullmatch(value['icon']) else 'dialog-information-symbolic'}
+            app_eyebrow = ' '.join(str(value.get('app_name') or value.get('app') or 'NOTIFICATION').split()).upper()[:36]
+            self.details={'title':' '.join(str(value.get('title','')).split())[:160], 'summary':' '.join(html.unescape(_HTML_TAG.sub('',str(value.get('summary','')))).split())[:320], 'notification_app': app_eyebrow or 'NOTIFICATION', 'notification_icon':value.get('icon') if isinstance(value.get('icon'),str) and _ICON_NAME.fullmatch(value['icon']) else 'dialog-information-symbolic'}
 
     def current(self,now,playing):
         if not playing:self.media_dismissed=False
@@ -192,11 +199,11 @@ def sample_bluetooth():
         powered = bool(adapter.get('powered'))
         connected = [d for d in st.get('devices', []) if d.get('connected')]
         if not powered:
-            return {'bt_on': False, 'bt_icon': '󰂲', 'bt_tooltip': tr('Bluetooth off · Right-click to enable', '蓝牙已关闭 · 右键快速开启')}
+            return {'bt_on': False, 'bt_icon': '󰂲', 'bt_tooltip': tr('Bluetooth off · Right-click to enable', '蓝牙已关闭 · 右键开启')}
         if connected:
             names = ', '.join(d.get('name') or d.get('address', '') for d in connected[:3])
             return {'bt_on': True, 'bt_icon': f'󰂱 {len(connected)}', 'bt_tooltip': tr('Connected: ', '已连接：') + names}
-        return {'bt_on': True, 'bt_icon': '󰂯', 'bt_tooltip': tr('Bluetooth on · Right-click to disable', '蓝牙已开启 · 右键快速关闭')}
+        return {'bt_on': True, 'bt_icon': '󰂯', 'bt_tooltip': tr('Bluetooth on · Right-click to disable', '蓝牙已开启 · 右键关闭')}
     except Exception:
         return {'bt_on': False, 'bt_icon': '󰂲', 'bt_tooltip': tr('Bluetooth', '蓝牙')}
 
@@ -207,6 +214,56 @@ def sample_brightness():
     device = next((item for item in data['devices'] if item['available']), None)
     return {'has_brightness': bool(device), 'brightness': device['percent'] if device else 0,
             'brightness_id': device['id'] if device else ''}
+
+
+def sample_performance():
+    try:
+        import performance_backend
+        return performance_backend.bar_payload()
+    except Exception:
+        return {
+            'perf_mode': 'balanced', 'perf_icon': '󰾅',
+            'perf_label': tr('Bal', '平衡'), 'perf_title': tr('Balanced', '平衡模式'),
+            'perf_desc': '', 'perf_auto': True, 'perf_auto_tag': 'AUTO',
+            'perf_tooltip': tr('Performance mode', '性能模式'),
+        }
+
+
+def sample_gamemode_active():
+    try:
+        import performance_backend
+        return {'_gamemode_active': bool(performance_backend._probe_gamemode()[1])}
+    except Exception:
+        return {'_gamemode_active': False}
+
+
+def _read_bar_prefs():
+    defaults = {
+        'bar_show_perf': True,
+        'bar_show_telemetry': True,
+        'bar_show_network': True,
+        'bar_show_bt': True,
+        'bar_show_tray': True,
+        'island_clock_24h': True,
+        'island_show_date': True,
+        'island_timeout_sec': 6,
+        'notif_island_preview': True,
+    }
+    try:
+        import frontend_state
+        data = frontend_state.export_all()
+        defaults['bar_show_perf'] = bool(data.get('desktop.bar_show_perf', True))
+        defaults['bar_show_telemetry'] = bool(data.get('desktop.bar_show_telemetry', True))
+        defaults['bar_show_network'] = bool(data.get('desktop.bar_show_network', True))
+        defaults['bar_show_bt'] = bool(data.get('desktop.bar_show_bt', True))
+        defaults['bar_show_tray'] = bool(data.get('desktop.bar_show_tray', True))
+        defaults['island_clock_24h'] = bool(data.get('desktop.island_clock_24h', data.get('prefs.clock_24h', True)))
+        defaults['island_show_date'] = bool(data.get('desktop.island_show_date', True))
+        defaults['island_timeout_sec'] = max(2, min(12, int(data.get('desktop.island_timeout_sec', 6) or 6)))
+        defaults['notif_island_preview'] = bool(data.get('notif.island_preview', True))
+    except Exception:
+        pass
+    return defaults
 
 
 def metrics_values(data):
@@ -265,9 +322,16 @@ def listen():
     try:
         from notification_events import NotificationFeed
         monitor=NotificationFeed(events,stopping,base=BASE);monitor.thread.start()
+        bar_prefs=_read_bar_prefs()
+        policy.timeout=float(bar_prefs['island_timeout_sec'])
+        policy.allow_notification_preview=bool(bar_prefs['notif_island_preview'])
         state={'kind':'idle','width':96,'open':False,'title':'','summary':'','cover':'','can_next':False,'can_previous':False,'can_toggle':False,'media':False,'playing':False,
                'player':'','progress':0,'has_progress':False,'volume':0,'has_audio':False,'muted':False,'brightness':0,
-               'has_brightness':False,'notification_icon':'dialog-information-symbolic','clock':'','clock_short':'','clock_time':'','clock_date':'',**focused_application(None),'workspaces':{},'network':'','battery':'','bt_on':False,'bt_icon':'󰂲','bt_tooltip':tr('Bluetooth','蓝牙'),'reduced':False,'tray':False,
+               'has_brightness':False,'notification_icon':'dialog-information-symbolic','notification_app':'NOTIFICATION','clock':'','clock_short':'','clock_time':'','clock_date':'',**focused_application(None),'workspaces':{},'network':'','battery':'','bt_on':False,'bt_icon':'󰂲','bt_tooltip':tr('Bluetooth','蓝牙'),'reduced':False,'tray':False,
+               **sample_performance(),
+               'bar_show_perf':bar_prefs['bar_show_perf'],'bar_show_telemetry':bar_prefs['bar_show_telemetry'],
+               'bar_show_network':bar_prefs['bar_show_network'],'bar_show_bt':bar_prefs['bar_show_bt'],
+               'bar_show_tray':bar_prefs['bar_show_tray'],'island_show_date':bar_prefs['island_show_date'],
                'cpu_text':'—','memory_text':'—','network_text':'—','temperature_text':'—','gpu_text':'—',
                'metrics_detail':'', 'metrics_available':False}
         from metrics import MetricsSampler
@@ -282,15 +346,18 @@ def listen():
         state.update(sample_metrics())
         from audio_events import AudioChanges
         from media_events import MediaChanges,RefreshGate,PlaybackClock
+        import performance_backend as perf_mod
+        dyn_controller=perf_mod.DynamicModeController()
+        focused_raw_window=None;gm_active=False;dyn_eval_at=0
         audio_changes=AudioChanges(stopping);media_changes=MediaChanges(stopping)
         audio_gate=RefreshGate(audio_changes.changed,interval=120);media_gate=RefreshGate(media_changes.changed,interval=120)
-        battery_gate=RefreshGate(interval=30);bt_gate=RefreshGate(interval=10);metrics_gate=RefreshGate(interval=3);playback=PlaybackClock()
+        battery_gate=RefreshGate(interval=30);bt_gate=RefreshGate(interval=10);perf_gate=RefreshGate(interval=15);gm_gate=RefreshGate(interval=5);metrics_gate=RefreshGate(interval=3);playback=PlaybackClock()
         # Only an explicit brightness preview requests this potentially slow DDC read.
         brightness_gate=RefreshGate(interval=float('inf'));brightness_gate.changed.clear()
         brightness_gate.fallback=float('inf')
         audio_changes.thread.start();media_changes.thread.start()
-        last='';previous_audio=None;settings_at=0;snapshot_at=0;title_at=0;progress_at=0
-        desktop_version=-1;clock_key=None
+        last='';previous_audio=None;settings_at=0;snapshot_at=0;title_at=0;progress_at=0;monitors_refresh_at=0
+        desktop_version=-1;outputs_version=0;clock_key=None
         last_frame=time.monotonic();frame_interval=1/60;width_tau=.055
         try:monitors=niri_request('Outputs')
         except (OSError,ValueError,RuntimeError):monitors={}
@@ -306,16 +373,22 @@ def listen():
                     except ValueError:continue
                 while not events.empty():
                     value=events.get_nowait();policy.receive(value,now)
-                    if value.get('action') in ('show','tray','dismiss'):settings_at=0
+                    if value.get('action') in ('show','tray','dismiss','perf','reload-prefs'):settings_at=0
+                    if value.get('action')=='perf':
+                        state.update({k:v for k,v in value.items() if k.startswith('perf_')})
+                        perf_gate.changed.set()
                     if value.get('action')=='show' and value.get('kind')=='volume':audio_changes.changed.set()
                     if value.get('action')=='show' and value.get('kind')=='media':media_changes.changed.set()
                     if value.get('action')=='show' and value.get('kind')=='brightness':
                         brightness_gate.changed.set()
                     if value.get('action') in ('light-state','notification-policy'):state.update(value['values'])
-                for name,gate,function in (('audio',audio_gate,sample_audio),('media',media_gate,sample_media),('battery',battery_gate,sample_battery),('bluetooth',bt_gate,sample_bluetooth),('metrics',metrics_gate,sample_metrics),('brightness',brightness_gate,sample_brightness)):
+                for name,gate,function in (('audio',audio_gate,sample_audio),('media',media_gate,sample_media),('battery',battery_gate,sample_battery),('bluetooth',bt_gate,sample_bluetooth),('perf',perf_gate,sample_performance),('gamemode',gm_gate,sample_gamemode_active),('metrics',metrics_gate,sample_metrics),('brightness',brightness_gate,sample_brightness)):
                     try:
                         values=gate.take()
                         if values is not None:
+                            if name=='gamemode':
+                                gm_active=bool(values.get('_gamemode_active',False))
+                                continue
                             if name=='media':
                                 values,player=values;playback.set(player);progress_at=0
                                 state['media_title']=values.get('title','')
@@ -333,6 +406,18 @@ def listen():
                 next_version, snap = feed.snapshot_if_changed(desktop_version)
                 if snap is not None:
                     desktop_version = next_version
+                    ws_outputs = {w.get('output') for w in snap.get('workspaces', []) if w.get('output')}
+                    outputs_changed = feed.outputs_version != outputs_version
+                    if (outputs_changed or (ws_outputs and ws_outputs != set(monitors.keys()))) and now >= monitors_refresh_at:
+                        outputs_version = feed.outputs_version
+                        monitors_refresh_at = now + 2.0
+                        try:
+                            refreshed = niri_request('Outputs')
+                            if isinstance(refreshed, dict) and refreshed:
+                                monitors = refreshed
+                        except (OSError, ValueError, RuntimeError):
+                            pass
+                    focused_raw_window = snap.get('window') if snap.get('available') else None
                     desktop=desktop_values(snap,monitors)
                     # Terminal progress often rewrites titles many times per second.
                     # Preserve immediate focus changes; coalesce a window's tooltip.
@@ -342,10 +427,35 @@ def listen():
                     elif desktop['window_title']!=state['window_title'] or not same_window:
                         title_at=now+1
                     state.update(desktop)
+                if now>=dyn_eval_at:
+                    dyn_eval_at=now+1.0
+                    try:
+                        auto_switched=dyn_controller.observe(focused_raw_window,gamemode_active=gm_active,now=now)
+                        if auto_switched is not None:
+                            payload=perf_mod.bar_payload()
+                            state.update(payload)
+                            policy.receive({'action':'perf',**payload},now)
+                    except Exception as error:
+                        print(str(error), file=sys.stderr)
                 if now>=settings_at:
-                    state['reduced']=load_settings()['reduced_motion'];settings_at=now+1
+                    state['reduced']=load_settings()['reduced_motion']
+                    bar_prefs=_read_bar_prefs()
+                    policy.timeout=float(bar_prefs['island_timeout_sec'])
+                    policy.allow_notification_preview=bool(bar_prefs['notif_island_preview'])
+                    state.update({
+                        'bar_show_perf':bar_prefs['bar_show_perf'],
+                        'bar_show_telemetry':bar_prefs['bar_show_telemetry'],
+                        'bar_show_network':bar_prefs['bar_show_network'],
+                        'bar_show_bt':bar_prefs['bar_show_bt'],
+                        'bar_show_tray':bar_prefs['bar_show_tray'],
+                        'island_show_date':bar_prefs['island_show_date'],
+                    })
+                    settings_at=now+5
                 kind=policy.current(now,state['playing']);state.update(kind=kind,open=kind!='idle',tray=policy.tray)
                 if kind=='notification':state.update(policy.details)
+                elif kind=='perf':
+                    state['title']=state.get('perf_title', tr('Performance', '性能模式'))
+                    state['summary']=state.get('perf_desc', '')
                 elif kind=='media':state['title']=state.get('media_title','')
                 elif kind in ('volume','brightness'):
                     state['title']=tr('Volume','音量') if kind=='volume' else tr('Brightness','亮度')
@@ -365,12 +475,16 @@ def listen():
                 last_frame=now
                 clock=datetime.now()
                 lang=get_language()
-                minute_key=(clock.year,clock.month,clock.day,clock.hour,clock.minute,lang)
+                use_24h=bool(bar_prefs.get('island_clock_24h',True))
+                minute_key=(clock.year,clock.month,clock.day,clock.hour,clock.minute,lang,use_24h,bar_prefs.get('island_show_date',True))
                 if minute_key!=clock_key:
                     clock_key=minute_key
-                    state.update(clock=clock.strftime('%a %m.%d %H:%M'),clock_short=clock.strftime('%H:%M'),
-                        clock_time=clock.strftime('%H:%M'),
-                        clock_date=tr(clock.strftime('%a %m.%d'), f"{clock.month}月{clock.day}日 · 周{'一二三四五六日'[clock.weekday()]}"))
+                    t_fmt='%H:%M' if use_24h else '%I:%M %p'
+                    t_str=clock.strftime(t_fmt)
+                    d_str=(tr(clock.strftime('%a %m.%d'), f"{clock.month}月{clock.day}日 · 周{'一二三四五六日'[clock.weekday()]}")
+                           if bar_prefs.get('island_show_date',True) else '')
+                    state.update(clock=clock.strftime('%a %m.%d ' + t_fmt),clock_short=t_str,
+                        clock_time=t_str,clock_date=d_str)
                 state.update(bridge_pid=os.getpid(),heartbeat=int(now))
                 # Heartbeats belong to the supervisor snapshot, not the UI stream:
                 # changing them made Eww re-evaluate every binding once a second.
@@ -405,9 +519,39 @@ def main():
     action=sys.argv[1]
     if action=='listen':listen();return
     if action=='show':
-        if len(sys.argv)!=3 or sys.argv[2] not in ('volume','brightness','media'):raise ValueError('show kind')
+        if len(sys.argv)!=3 or sys.argv[2] not in ('volume','brightness','media','perf'):raise ValueError('show kind')
         return 0 if send('show',kind=sys.argv[2]) else 1
     if action in ('dismiss','tray'):send(action);return
+    if action=='perf-cycle':
+        import performance_backend
+        performance_backend.cycle_mode(1)
+        send('perf', **performance_backend.bar_payload())
+        return
+    if action=='perf-step':
+        import performance_backend
+        direction=sys.argv[2] if len(sys.argv)>2 else 'up'
+        performance_backend.cycle_mode(-1 if direction=='up' else 1)
+        send('perf', **performance_backend.bar_payload())
+        return
+    if action=='perf-set':
+        import performance_backend
+        source=sys.argv[3] if len(sys.argv)>3 and sys.argv[3] in ('manual','auto') else 'manual'
+        performance_backend.set_mode(sys.argv[2], source=source)
+        send('perf', **performance_backend.bar_payload())
+        return
+    if action=='perf-restore-auto':
+        import performance_backend
+        performance_backend.restore_auto_mode()
+        send('perf', **performance_backend.bar_payload())
+        return
+    if action=='perf-toggle-auto':
+        import performance_backend
+        performance_backend.toggle_auto()
+        send('perf', **performance_backend.bar_payload())
+        return
+    if action=='reload-prefs':
+        send('reload-prefs')
+        return
     if action=='workspace':
         niri_request({'Action':{'FocusWorkspace':{'reference':{'Id':int(sys.argv[2])}}}});return
     if action=='workspace-step':

@@ -245,7 +245,7 @@ class ControlsModulesTests(unittest.TestCase):
             self.assertIsInstance(overview, Gtk.Box)
             self.assertEqual(set(panel.tiles), {"wifi", "bluetooth", "dnd", "idle"})
             self.assertEqual(set(panel.scales), {"volume", "brightness", "microphone"})
-            self.assertEqual(set(panel.quick_pulse), {"cpu", "memory", "network", "temp"})
+            self.assertEqual(set(panel.quick_pulse), {"cpu", "memory", "gpu", "network", "temp"})
             panel.quick_details_button.set_active(True)
             self.assertTrue(panel.quick_details_revealer.get_reveal_child())
 

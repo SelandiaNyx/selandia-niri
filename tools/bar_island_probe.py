@@ -17,7 +17,7 @@ def wait(test,seconds=12):
     raise AssertionError('native Eww condition timed out')
 def canvas():
     import gi
-    gi.require_version('Gtk','3.0');gi.require_version('GtkLayerShell','0.1')
+    gi.require_version('Gtk','3.0');gi.require_version('Gdk','3.0');gi.require_version('GtkLayerShell','0.1')
     from gi.repository import Gtk,Gdk,GtkLayerShell as L
     w=Gtk.Window();L.init_for_window(w);L.set_namespace(w,'selandia-probe-canvas');L.set_layer(w,L.Layer.BOTTOM)
     # The wallpaper fixture fills the monitor even when the bar reserves space.
@@ -37,7 +37,7 @@ def canvas():
     area.connect('button-press-event',click);area.connect('draw',draw);w.add(area);w.show_all();Gtk.main()
 def application():
     import gi
-    gi.require_version('Gtk','3.0')
+    gi.require_version('Gtk','3.0');gi.require_version('Gdk','3.0')
     from gi.repository import Gtk,Gio,GLib,Gdk
     GLib.set_prgname(sys.argv[2]);Gdk.set_program_class(sys.argv[2])
     app=Gtk.Application(application_id=sys.argv[2],flags=Gio.ApplicationFlags.NON_UNIQUE)

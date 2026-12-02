@@ -192,6 +192,8 @@ class AudioTests(unittest.TestCase):
             run.assert_called_with("set-default-sink", name)
             audio.set_volume("source", "mic", 42.4)
             run.assert_called_with("set-source-volume", "mic", "42%")
+            audio.set_volume("sink", "speaker", 135, max_percent=150)
+            run.assert_called_with("set-sink-volume", "speaker", "135%")
             audio.set_mute("source", "mic", True)
             run.assert_called_with("set-source-mute", "mic", "1")
             audio.set_port("sink", name, "headphones")
@@ -204,9 +206,13 @@ class AudioTests(unittest.TestCase):
             for kind, name in (("invalid", "sink"), ("sink", "--bad"), ("source", "bad\nname")):
                 with self.assertRaises(ValueError):
                     audio.set_default(kind, name)
-            for value in (-1, 101, float("nan"), float("inf")):
+            for value in (-1, 101, True, float("nan"), float("inf")):
                 with self.assertRaises(ValueError):
                     audio.set_volume("sink", "speaker", value)
+            with self.assertRaises(ValueError):
+                audio.set_volume("sink", "speaker", 151, max_percent=150)
+            with self.assertRaises(ValueError):
+                audio.set_volume("sink", "speaker", 120, max_percent=200)
             with self.assertRaises(ValueError):
                 audio.set_mute("sink", "speaker", "false")
             run.assert_not_called()

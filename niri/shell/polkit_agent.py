@@ -9,8 +9,8 @@ blueman-applet/tray ~127 MiB) with one ultra-lightweight GLib/D-Bus process
     ``PolkitAgent.Session`` (passwords are never stored, logged or persisted).
   - ``bluetoothd`` via ``org.bluez.Agent1`` for passkey/PIN pairing prompts.
 
-Dialogs are created lazily on demand and inherit the active Gemini Starlight
-MD3 stylesheet (dark/light, 14 palettes, eye-care mode, font scaling).
+Dialogs are created lazily on demand and inherit the active Selandia theme
+stylesheet (dark/light, 18 palettes, eye-care mode, font scaling).
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from pathlib import Path
 import pwd
 import signal
 import sys
+import threading
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -32,12 +33,14 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell, Pango, 
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from appearance import load_settings, mascot_asset
+from appearance import load_settings
 from control_widgets import icon, pack, prepare_icon_theme, style
+import domain_art
 from i18n import tr
 
 POLKIT_OBJECT_PATH = "/org/selandia/PolicyKit1/AuthenticationAgent"
 BLUEZ_OBJECT_PATH = "/org/selandia/BluezAgent"
+MAX_AUTH_ATTEMPTS = 5
 
 POLKIT_AGENT_XML = """
 <node>
@@ -98,7 +101,7 @@ _THEME_PROVIDERS: list[Gtk.CssProvider] = []
 
 
 def reload_theme() -> dict:
-    """Reload the active Gemini Starlight CSS before showing any auth modal."""
+    """Reload the active theme CSS before showing any auth modal."""
     prepare_icon_theme()
     prefs = load_settings()
     settings = Gtk.Settings.get_default()
@@ -162,8 +165,8 @@ def format_passkey(passkey: int) -> str:
 
 
 def _build_modal_shell(title_text: str, subtitle_text: str, *, avatar_skin: str = "obsidian",
-                       namespace: str = "selandia-polkit", width: int = 440) -> tuple[Gtk.Window, Gtk.Box, Gtk.Button]:
-    """Create a centered Layer-Shell frosted glass dialog matching Control Center."""
+                       namespace: str = "selandia-polkit", width: int = 420) -> tuple[Gtk.Window, Gtk.Box, Gtk.Button]:
+    """Create a centered 420px Layer-Shell modal with dedicated ``miku-surface-polkit.png``."""
     prefs = reload_theme()
     reduced = bool(prefs.get("reduced_motion", False))
     win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
@@ -195,18 +198,20 @@ def _build_modal_shell(title_text: str, subtitle_text: str, *, avatar_skin: str 
     surface = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0), "glass-surface")
     win.add(surface)
 
-    header = pack(surface, style(Gtk.Box(spacing=12), "panel-header"))
-    avatar_path = mascot_asset(avatar_skin, "avatar")
-    if avatar_path.is_file():
+    header = pack(surface, style(Gtk.Box(spacing=13), "panel-header"))
+    header.set_size_request(-1, 96)
+    art_path = domain_art.surface("polkit")
+    if art_path.is_file():
         try:
-            pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(avatar_path), 46, 46, True)
-            frame = style(Gtk.Box(), "mascot-avatar-frame")
+            scale = max(1, win.get_scale_factor())
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(art_path), 64 * scale, 64 * scale, True)
+            frame = style(Gtk.Box(), "polkit-header-art")
             frame.set_valign(Gtk.Align.CENTER)
-            pack(frame, Gtk.Image.new_from_pixbuf(pix))
+            pack(frame, Gtk.Image.new_from_surface(Gdk.cairo_surface_create_from_pixbuf(pix, scale, None)))
             pack(header, frame)
         except (GLib.Error, OSError):
             pass
-    titles = pack(header, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), True)
+    titles = pack(header, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3), True)
     titles.set_valign(Gtk.Align.CENTER)
     pack(titles, style(Gtk.Label(label=title_text, xalign=0), "control-heading"))
     cap = style(Gtk.Label(label=subtitle_text, xalign=0), "control-caption")
@@ -235,40 +240,42 @@ class PolkitAuthDialog:
         self.session: PolkitAgent.Session | None = None
         self._finished = False
         self._authenticating = False
+        self._attempts = 0
+        self._last_error = ""
 
         self.window, body, close_btn = _build_modal_shell(
-            tr("Administrator Authentication", "管理员身份验证"),
-            tr("Verified by system Polkit PAM", "由系统原生 Polkit 安全校验"),
-            avatar_skin="obsidian",
+            tr("Authentication required", "需要管理员身份验证"),
+            action_id or tr("System Polkit PAM authentication", "系统 Polkit 身份验证"),
             namespace="selandia-polkit",
-            width=456,
+            width=420,
         )
         close_btn.connect("clicked", lambda _: self.cancel())
         self.window.connect("delete-event", lambda *_: (self.cancel(), True)[1])
         self.window.connect("key-press-event", self._on_key)
 
-        msg_card = pack(body, style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "card"))
+        msg_card = pack(body, style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card"))
         msg_lbl = style(Gtk.Label(label=message or tr("Authentication is required to continue.", "继续执行此系统操作需要管理员授权。"),
                                   xalign=0), "auth-message")
         msg_lbl.set_line_wrap(True)
         msg_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        msg_lbl.set_max_width_chars(46)
+        msg_lbl.set_max_width_chars(44)
         pack(msg_card, msg_lbl)
 
-        meta_parts = []
-        if action_id:
-            meta_parts.append(action_id)
-        if details.get("polkit.gettext_domain"):
-            pass
-        cmd = details.get("command_line") or details.get("program") or details.get("unit")
-        if cmd:
-            meta_parts.append(cmd)
-        if meta_parts:
-            meta_lbl = style(Gtk.Label(label=" · ".join(meta_parts), xalign=0), "hint")
-            meta_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            meta_lbl.set_max_width_chars(52)
-            meta_lbl.set_tooltip_text("\n".join(meta_parts))
-            pack(msg_card, meta_lbl)
+        # Show exact authorized command/path in a sunken mono block for explicit trust
+        cmd_lines = []
+        for field in ("command_line", "program", "unit", "path"):
+            val = details.get(field)
+            if val and val not in cmd_lines:
+                cmd_lines.append(val)
+        if not cmd_lines and action_id:
+            cmd_lines.append(action_id)
+        if cmd_lines:
+            cmd_lbl = style(Gtk.Label(label="\n".join(cmd_lines), xalign=0), "polkit-cmd-block")
+            cmd_lbl.set_line_wrap(True)
+            cmd_lbl.set_line_wrap_mode(Pango.WrapMode.CHAR)
+            cmd_lbl.set_selectable(True)
+            cmd_lbl.set_max_width_chars(46)
+            pack(msg_card, cmd_lbl)
 
         # Identity selector (dropdown if >1 admin, clean chip if 1)
         self.identity_combo = None
@@ -287,10 +294,10 @@ class PolkitAuthDialog:
             pack(id_chip, style(Gtk.Label(label=identities[0]["label"], xalign=0), "control-label"), True)
             pack(id_chip, style(Gtk.Label(label=tr("Polkit", "系统鉴权")), "status-badge"))
 
-        # Prompt + Password entry with visibility toggle
+        # Prompt + Password entry
         self.prompt_label = pack(body, style(Gtk.Label(label=tr("Password", "请输入密码"), xalign=0), "auth-prompt"))
         pw_row = pack(body, Gtk.Box(spacing=8))
-        self.entry = Gtk.Entry()
+        self.entry = style(Gtk.Entry(), "polkit-entry")
         self.entry.set_visibility(False)
         self.entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
         self.entry.set_placeholder_text(tr("Enter password…", "输入管理员密码…"))
@@ -311,10 +318,11 @@ class PolkitAuthDialog:
         self.error_label.set_line_wrap(True)
         self.error_label.set_no_show_all(True)
 
-        actions = pack(body, Gtk.Box(spacing=10))
-        self.cancel_btn = pack(actions, style(Gtk.Button(label=tr("Cancel", "取消")), "text-button"), True)
+        actions = pack(body, Gtk.Box(spacing=8))
+        actions.set_halign(Gtk.Align.END)
+        self.cancel_btn = pack(actions, style(Gtk.Button(label=tr("Cancel", "取消")), "text-button"))
         self.cancel_btn.connect("clicked", lambda _: self.cancel())
-        self.auth_btn = pack(actions, style(Gtk.Button(label=tr("Authenticate", "授权验证")), "accent-button"), True)
+        self.auth_btn = pack(actions, style(Gtk.Button(label=tr("Authenticate", "授权验证")), "accent-button"))
         self.auth_btn.connect("clicked", lambda _: self.submit())
 
         self.window.show_all()
@@ -337,6 +345,8 @@ class PolkitAuthDialog:
         if self.preview or self._finished:
             return
         self._cancel_session_only()
+        self._attempts = 0
+        self._last_error = ""
         self._set_error("")
         self._set_info("")
         self.entry.set_text("")
@@ -367,10 +377,14 @@ class PolkitAuthDialog:
     def _on_request(self, sess, request_text, echo_on):
         if sess is not self.session or self._finished:
             return
+        # Multi-step PAM / 2FA conversations emit additional requests within the
+        # same session; unlock submission so the next factor can be sent.
+        self._authenticating = False
         cleaned = (request_text or "").strip().rstrip(":")
         if cleaned.lower() == "password":
             cleaned = tr("Password", "请输入密码")
         self.prompt_label.set_text(cleaned or tr("Password", "请输入密码"))
+        self.entry.set_text("")
         self.entry.set_visibility(bool(echo_on) or self.reveal_btn.get_active())
         self.entry.set_sensitive(True)
         self.auth_btn.set_sensitive(True)
@@ -384,7 +398,10 @@ class PolkitAuthDialog:
     def _on_show_error(self, sess, text):
         if sess is not self.session or self._finished:
             return
-        self._set_error(text or "")
+        detail = (text or "").strip()
+        if detail:
+            self._last_error = detail
+        self._set_error(detail)
 
     def _on_completed(self, sess, gained_authorization):
         if sess is not self.session or self._finished:
@@ -395,8 +412,16 @@ class PolkitAuthDialog:
         if gained_authorization:
             self._finish(True, cancelled=False)
         else:
-            self._set_error(tr("Authentication failed. Please check your password and try again.",
-                               "验证失败，请检查密码后重试。"))
+            self._attempts += 1
+            detail = self._last_error or tr(
+                "Authentication failed. Please check your password and try again.",
+                "验证失败，请检查密码后重试。",
+            )
+            self._last_error = ""
+            if self._attempts >= MAX_AUTH_ATTEMPTS:
+                self._finish(False, cancelled=False, error=detail)
+                return
+            self._set_error(detail)
             self.entry.set_sensitive(True)
             self.auth_btn.set_sensitive(True)
             self._start_session()
@@ -421,6 +446,7 @@ class PolkitAuthDialog:
         password = self.entry.get_text()
         # Wipe entry immediately so password never lingers in UI memory.
         self.entry.set_text("")
+        self._last_error = ""
         self._set_error("")
         self._authenticating = True
         self.entry.set_sensitive(False)
@@ -458,7 +484,7 @@ class PolkitAuthDialog:
 
 
 class BluezPromptDialog:
-    """Gemini Starlight modal for BlueZ pairing confirmation / PIN / passkey."""
+    """Modal dialog for BlueZ pairing confirmation, PIN, and passkey."""
 
     def __init__(self, *, mode: str, device_name: str, device_addr: str,
                  passkey_text: str = "", on_result):
@@ -469,9 +495,8 @@ class BluezPromptDialog:
         self.window, body, close_btn = _build_modal_shell(
             tr("Bluetooth Pairing", "蓝牙设备配对"),
             f"{device_name} · {device_addr}" if device_addr else device_name,
-            avatar_skin="gemini",
             namespace="selandia-polkit",
-            width=430,
+            width=420,
         )
         close_btn.connect("clicked", lambda _: self.reject())
         self.window.connect("delete-event", lambda *_: (self.reject(), True)[1])
@@ -492,7 +517,7 @@ class BluezPromptDialog:
                                            "请输入该蓝牙设备的配对 PIN 或数字配对码："), xalign=0), "auth-message")
             lbl.set_line_wrap(True)
             pack(card, lbl)
-            self.entry = Gtk.Entry()
+            self.entry = style(Gtk.Entry(), "polkit-entry")
             self.entry.set_placeholder_text("000000")
             self.entry.connect("activate", lambda _: self.accept())
             pack(card, self.entry)
@@ -502,10 +527,11 @@ class BluezPromptDialog:
             lbl.set_line_wrap(True)
             pack(card, lbl)
 
-        actions = pack(body, Gtk.Box(spacing=10))
-        self.cancel_btn = pack(actions, style(Gtk.Button(label=tr("Reject", "拒绝")), "text-button"), True)
+        actions = pack(body, Gtk.Box(spacing=8))
+        actions.set_halign(Gtk.Align.END)
+        self.cancel_btn = pack(actions, style(Gtk.Button(label=tr("Reject", "拒绝")), "text-button"))
         self.cancel_btn.connect("clicked", lambda _: self.reject())
-        self.ok_btn = pack(actions, style(Gtk.Button(label=tr("Confirm Pair", "确认配对")), "accent-button"), True)
+        self.ok_btn = pack(actions, style(Gtk.Button(label=tr("Confirm Pair", "确认配对")), "accent-button"))
         self.ok_btn.connect("clicked", lambda _: self.accept())
 
         self.window.show_all()
@@ -555,6 +581,13 @@ class NativeSystemAgent:
         self.bluez_reg_id = 0
         self.bluez_registered = False
         self.active_bluez: BluezPromptDialog | None = None
+        self._name_watch_id = 0
+        self._polkit_locale = (
+            os.environ.get("LC_ALL")
+            or os.environ.get("LC_MESSAGES")
+            or os.environ.get("LANG")
+            or "en_US.UTF-8"
+        )
 
     def _resolve_session_id(self) -> str:
         try:
@@ -577,27 +610,51 @@ class NativeSystemAgent:
         raise RuntimeError("Could not determine active logind session ID for Polkit registration")
 
     def start(self):
+        self._watch_daemon_restarts()
         self._start_polkit()
         self._start_bluez()
 
-    def _start_polkit(self):
-        node = Gio.DBusNodeInfo.new_for_xml(POLKIT_AGENT_XML)
-        self.polkit_reg_id = self.bus.register_object(
-            POLKIT_OBJECT_PATH,
-            node.interfaces[0],
-            self._on_polkit_call,
+    def _watch_daemon_restarts(self):
+        if self._name_watch_id:
+            return
+        self._name_watch_id = self.bus.signal_subscribe(
+            "org.freedesktop.DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            "/org/freedesktop/DBus",
             None,
-            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_name_owner_changed,
         )
-        sid = self._resolve_session_id()
-        self.polkit_subject = ("unix-session", {"session-id": GLib.Variant("s", sid)})
-        locale = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en_US.UTF-8"
+
+    def _on_name_owner_changed(self, _conn, _sender, _path, _iface, _signal, params):
+        name, _old_owner, new_owner = params.unpack()
+        if name == "org.freedesktop.PolicyKit1":
+            if not new_owner:
+                self.polkit_registered = False
+                for dialog in list(self.active_polkit.values()):
+                    dialog.cancel(remote=True)
+            elif self.polkit_reg_id and self.polkit_subject is not None:
+                try:
+                    self._register_polkit_agent()
+                    print("Re-registered Polkit agent after polkitd restart", file=sys.stderr, flush=True)
+                except Exception as err:
+                    print(f"Polkit re-registration failed: {err}", file=sys.stderr, flush=True)
+        elif name == "org.bluez":
+            if not new_owner:
+                self.bluez_registered = False
+                if self.active_bluez is not None:
+                    self.active_bluez.reject()
+            elif self.bluez_reg_id:
+                self._register_bluez_agent()
+
+    def _register_polkit_agent(self):
         self.bus.call_sync(
             "org.freedesktop.PolicyKit1",
             "/org/freedesktop/PolicyKit1/Authority",
             "org.freedesktop.PolicyKit1.Authority",
             "RegisterAuthenticationAgent",
-            GLib.Variant("((sa{sv})ss)", (self.polkit_subject, locale, POLKIT_OBJECT_PATH)),
+            GLib.Variant("((sa{sv})ss)", (self.polkit_subject, self._polkit_locale, POLKIT_OBJECT_PATH)),
             None,
             Gio.DBusCallFlags.NONE,
             10000,
@@ -605,16 +662,22 @@ class NativeSystemAgent:
         )
         self.polkit_registered = True
 
-    def _start_bluez(self):
-        try:
-            node = Gio.DBusNodeInfo.new_for_xml(BLUEZ_AGENT_XML)
-            self.bluez_reg_id = self.bus.register_object(
-                BLUEZ_OBJECT_PATH,
+    def _start_polkit(self):
+        if not self.polkit_reg_id:
+            node = Gio.DBusNodeInfo.new_for_xml(POLKIT_AGENT_XML)
+            self.polkit_reg_id = self.bus.register_object(
+                POLKIT_OBJECT_PATH,
                 node.interfaces[0],
-                self._on_bluez_call,
+                self._on_polkit_call,
                 None,
                 None,
             )
+        sid = self._resolve_session_id()
+        self.polkit_subject = ("unix-session", {"session-id": GLib.Variant("s", sid)})
+        self._register_polkit_agent()
+
+    def _register_bluez_agent(self):
+        try:
             self.bus.call_sync(
                 "org.bluez",
                 "/org/bluez",
@@ -639,8 +702,25 @@ class NativeSystemAgent:
             )
             self.bluez_registered = True
         except Exception as err:
+            self.bluez_registered = False
             # Bluetooth daemon may be disabled; never block Polkit agent startup.
             print(f"BlueZ agent registration skipped: {err}", file=sys.stderr, flush=True)
+
+    def _start_bluez(self):
+        if not self.bluez_reg_id:
+            try:
+                node = Gio.DBusNodeInfo.new_for_xml(BLUEZ_AGENT_XML)
+                self.bluez_reg_id = self.bus.register_object(
+                    BLUEZ_OBJECT_PATH,
+                    node.interfaces[0],
+                    self._on_bluez_call,
+                    None,
+                    None,
+                )
+            except Exception as err:
+                print(f"BlueZ object export skipped: {err}", file=sys.stderr, flush=True)
+                return
+        self._register_bluez_agent()
 
     def _on_polkit_call(self, _conn, _sender, _path, _iface, method, params, invocation):
         if method == "BeginAuthentication":
@@ -714,14 +794,19 @@ class NativeSystemAgent:
             args = params.unpack()
             name, _addr = self._bluez_device_info(args[0])
             code = format_passkey(args[1]) if method == "DisplayPasskey" else str(args[1])
-            try:
-                import subprocess
-                subprocess.Popen(["notify-send", "-a", "Selandia Bluetooth",
-                                  tr("Bluetooth Pairing Code", "蓝牙配对码"),
-                                  f"{name}: {code}"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
+            def _notify_passkey(_name=name, _code=code):
+                try:
+                    import subprocess
+                    subprocess.run(
+                        ["notify-send", "-a", "Selandia Bluetooth",
+                         tr("Bluetooth Pairing Code", "蓝牙配对码"),
+                         f"{_name}: {_code}"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=5, check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            threading.Thread(target=_notify_passkey, daemon=True).start()
             invocation.return_value(None)
             return
 
@@ -776,6 +861,12 @@ class NativeSystemAgent:
         invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
     def stop(self):
+        if self._name_watch_id:
+            try:
+                self.bus.signal_unsubscribe(self._name_watch_id)
+            except Exception:
+                pass
+            self._name_watch_id = 0
         for dialog in list(self.active_polkit.values()):
             dialog.cancel(remote=True)
         if self.active_bluez is not None:
@@ -820,6 +911,15 @@ class NativeSystemAgent:
             self.bluez_reg_id = 0
 
 
+def _add_unix_signal(sig: int, callback) -> None:
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, callback)
+    except (ValueError, ImportError):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, callback)
+
+
 def run_preview():
     """Render a safe local preview dialog (no D-Bus registration or PAM session)."""
     if not Gtk.init_check()[0]:
@@ -837,7 +937,7 @@ def run_preview():
         on_done=lambda *_: loop.quit(),
         preview=True,
     )
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_: (loop.quit(), False)[1])
+    _add_unix_signal(signal.SIGTERM, lambda *_: (loop.quit(), False)[1])
     loop.run()
     return 0
 
@@ -868,7 +968,7 @@ def main(argv=None) -> int:
         return GLib.SOURCE_REMOVE
 
     for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_args: GLib.idle_add(shutdown))
+        _add_unix_signal(sig, shutdown)
 
     try:
         loop.run()

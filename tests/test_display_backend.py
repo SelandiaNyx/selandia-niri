@@ -158,6 +158,12 @@ class NativeDisplayTests(unittest.TestCase):
         self.assertIn(("msg", "output", "DP-6", "position", "set", "--", "-100", "20"), self.command_calls)
         self.assertFalse(display.revert(token))
 
+    def test_vrr_renders_on_demand_and_optional_include_validates(self):
+        (self.base / "config.kdl").write_text('include optional=true "conf/display-settings.kdl"\ninclude optional=true "monitor.kdl"\n')
+        rendered = display.render_settings({"DP-6": {**VALUES, "vrr": True}})
+        self.assertIn("variable-refresh-rate on-demand=true", rendered)
+        display._validate_config(rendered)
+
     def test_no_runtime_commands_sent_into_a_different_niri_session(self):
         with patch.dict(os.environ, {"NIRI_SOCKET": "/old-session"}):
             token = self.begin()

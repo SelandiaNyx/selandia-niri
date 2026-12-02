@@ -63,9 +63,6 @@ class GeneratedFileTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="selandia-font-scale-")
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
-        (self.base / "fuzzel").mkdir()
-        (self.base / "fuzzel/fuzzel.ini").write_text(
-            "[main]\nfont=x:size=1\nline-height=1\nplaceholder=Search applications\n[colors]\nbackground=000000ff\n")
         (self.base / "swaylock").mkdir()
         (self.base / "swaylock/config").write_text("color=000000\nfont=x\nfont-size=1\n")
         self.appearance = appearance
@@ -77,9 +74,10 @@ class GeneratedFileTests(unittest.TestCase):
     def test_the_launcher_uses_pixelsize_matching_the_interface_size(self):
         for font_size, expected in ((12, 13), (16, 17), (20, 21)):
             with self.subTest(font_size=font_size):
-                fuzzel = self.render(font_size)["fuzzel.ini"]
-                self.assertIn(f"pixelsize={expected}", fuzzel)
-                self.assertNotIn(":size=", fuzzel)
+                rendered = self.render(font_size)
+                self.assertNotIn("fuzzel.ini", rendered)
+                anyrun = rendered["anyrun.css"]
+                self.assertIn(f"font-size: {expected:g}px", anyrun)
 
     def test_the_lock_screen_size_is_a_converted_point_size(self):
         for font_size, expected in ((12, 18), (16, 24), (20, 30)):

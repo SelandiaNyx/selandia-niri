@@ -1,0 +1,55 @@
+// Selandia Niri · Dedicated Gaming & Launcher Window Rules
+// Steam / 原生全屏游戏自动开启全屏与 VRR（具体是否启用由实时性能模式联动控制）。
+window-rule {
+    match app-id=r#"^(steam_app_|cs2$|gamescope$)"#
+    open-fullscreen true
+    variable-refresh-rate true
+}
+
+// 《蓝色星原：旅谣》官方启动器为固定尺寸无边框透明窗口，覆盖默认全屏规则。
+window-rule {
+    match app-id=r#"^(steam_app_0|steam_app_default|launcher\.exe)$"# title="^蓝色星原：旅谣$"
+    open-fullscreen false
+    open-floating true
+    geometry-corner-radius 0
+    clip-to-geometry false
+    border { off; }
+    focus-ring { off; }
+    shadow { off; }
+    variable-refresh-rate false
+}
+
+// 《蓝色星原：旅谣》游戏本体保留原生 Wayland 全屏，关闭 VRR 以规避 Intel Arc B580 (xe) DRM Page flip busy (EBUSY)。
+window-rule {
+    match app-id=r#"^(steam_app_0|steam_app_default)$"# title="^AzurPromilia$"
+    open-fullscreen true
+    variable-refresh-rate false
+}
+
+// 《异环》/《鸣潮》无边框透明启动器规则（仅匹配启动器，避免误伤游戏本体）。
+window-rule {
+    match app-id=r#"^(launcher_main\.exe|NTELauncher\.exe)$"#
+    match app-id="^steam_app_default$" title="^(异环启动器|鸣潮)$"
+    open-fullscreen false
+    open-floating true
+    geometry-corner-radius 0
+    clip-to-geometry false
+    border { off; }
+    focus-ring { off; }
+    shadow { off; }
+    variable-refresh-rate false
+}
+
+// 《异环》游戏本体保留原生全屏，关闭 VRR 以规避 Intel Arc B580 (xe) DRM Page flip busy (EBUSY)。
+window-rule {
+    match app-id=r#"^NTEGame\.exe$"#
+    open-fullscreen true
+    variable-refresh-rate false
+}
+
+// Wallpaper Engine (Steam AppID 431960) 为工具/编辑器应用，避免被通用 steam_app_ 规则强行全屏与开 VRR。
+window-rule {
+    match app-id=r#"^steam_app_431960$"#
+    open-fullscreen false
+    variable-refresh-rate false
+}

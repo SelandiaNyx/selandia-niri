@@ -163,7 +163,17 @@ def serve(key):
     notify_ready()
     # Keeping the main process alive is what keeps the unit's cgroup alive; the
     # locker is never signalled by this process.
-    process.wait()
+    returncode = process.wait()
+    if returncode != 0:
+        if returncode < 0:
+            sig = -returncode
+            note(log_path, f"locker terminated abnormally by signal {sig}")
+            return 128 + sig
+        note(log_path, f"locker exited abnormally with status {returncode}")
+        # Exit 1 (startup error) and 2 (invalid argv) are listed in
+        # RestartPreventExitStatus; map runtime locker exit 1/2 to 3 so
+        # systemd restarts a crashed locker without spinning on bad startups.
+        return returncode if returncode not in (1, 2) else 3
     return 0
 
 

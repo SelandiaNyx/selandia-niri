@@ -32,8 +32,8 @@ case "${1:-}" in
         # end a lock this service already confirmed.
         exec python3 -B "$base/shell/lock_client.py" "${1#lock-}"
         ;;
-    clipboard-text) exec wl-paste --type text --watch cliphist store ;;
-    clipboard-image) exec wl-paste --type image --watch cliphist store ;;
+    clipboard-text) exec wl-paste --type text --watch "$base/scripts/cliphist-store" ;;
+    clipboard-image) exec wl-paste --type image --watch "$base/scripts/cliphist-store" ;;
     polkit)
         if python3 -B -c "import gi; gi.require_version('PolkitAgent', '1.0'); from gi.repository import PolkitAgent" 2>/dev/null; then
             exec python3 -B "$base/shell/polkit_agent.py"

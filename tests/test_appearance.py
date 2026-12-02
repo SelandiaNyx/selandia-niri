@@ -86,9 +86,12 @@ def secondary_surfaces(roles, opacity):
 
 class AppearanceTests(unittest.TestCase):
     def test_thirteen_collections_have_complete_light_and_dark_palettes(self):
-        self.assertEqual(len(appearance.PRESETS), 14)
+        self.assertEqual(len(appearance.PRESETS), 18)
         self.assertEqual(set(appearance.PRESETS), set(appearance.LIGHT_PRESETS))
-        self.assertEqual(tuple(appearance.PRESETS)[:5], ("gemini", "sakura", "sora", "lavender", "mint"))
+        self.assertEqual(
+            tuple(appearance.PRESETS)[:5],
+            ("miku_blueprint", "miku_cyber", "miku_snow", "miku_sakura", "gemini"),
+        )
         for preset in appearance.PRESETS:
             for mode in ("light", "dark"):
                 with self.subTest(preset=preset, mode=mode):
@@ -205,7 +208,7 @@ class AppearanceTests(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.base = self.directory / "niri"
         self.state = self.directory / "state/appearance.json"
-        for relative in ("fuzzel/fuzzel.ini", "swaylock/config", "swaync/config.json"):
+        for relative in ("swaylock/config", "swaync/config.json"):
             path = self.base / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((ROOT / "niri" / relative).read_bytes())
@@ -378,16 +381,11 @@ class AppearanceTests(unittest.TestCase):
         self.assertIn("text-shadow:", css)
 
     def test_preserves_original_sources_and_unknown_launcher_options(self):
-        original = self.base / "fuzzel/fuzzel.ini"
-        original.write_text(original.read_text().replace("[main]", "[main]\nuse-bold=yes\n# User's preference"))
-        before = {path: path.read_bytes() for path in (original, self.base / "swaylock/config")}
+        before = {path: path.read_bytes() for path in (self.base / "swaylock/config", self.base / "swaync/config.json")}
         self.apply({"preset": "graphite"})
         for path, contents in before.items():
             self.assertEqual(path.read_bytes(), contents)
-        generated = (self.base / "theme/fuzzel.ini").read_text()
-        self.assertIn("use-bold=yes", generated)
-        self.assertIn("# User's preference", generated)
-        self.assertIn("[dmenu]\nexit-immediately-if-empty=yes", generated)
+        self.assertFalse((self.base / "theme/fuzzel.ini").exists())
         self.assertIn("ignore-empty-password", (self.base / "theme/swaylock.conf").read_text())
 
     def test_presets_cover_all_components_without_absolute_paths(self):
@@ -409,7 +407,7 @@ class AppearanceTests(unittest.TestCase):
             css = re.sub(r"/\*.*?\*/|@define-color[^;]*;", "", source, flags=re.S)
             for selectors in re.findall(r"(?:^|})([^{}]+)\{", css):
                 for selector in selectors.split(","):
-                    self.assertTrue(selector.strip().startswith(("window.glass-window", "dialog")),
+                    self.assertTrue(selector.strip().startswith(("window.glass-window", "dialog", "tooltip", "window.tooltip")),
                                     selector)
             self.assertIn("dialog button.suggested-action", css)
             self.assertIn("dialog treeview:selected", css)
@@ -526,6 +524,33 @@ class AppearanceTests(unittest.TestCase):
             inputs = appearance._renderer_inputs(renderer)
             with self.subTest(target=target):
                 self.assertTrue(set(inputs) <= set(context))
+
+    def test_alacritty_renders_full_16_color_ansi_with_distinct_blue_and_cyan(self):
+        for preset in ("miku_blueprint", "glacier", "violet", "graphite"):
+            for mode in ("dark", "light"):
+                with self.subTest(preset=preset, mode=mode):
+                    toml = appearance.render_files({"preset": preset, "color_mode": mode}, base=self.base)["alacritty.toml"]
+                    self.assertIn("[colors.normal]", toml)
+                    self.assertIn("[colors.bright]", toml)
+                    normal_sec = toml.split("[colors.normal]", 1)[1].split("[colors.bright]", 1)[0]
+                    bright_sec = toml.split("[colors.bright]", 1)[1]
+                    for color_name in ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"):
+                        self.assertRegex(normal_sec, rf'(?m)^{color_name} = "#[0-9a-f]{{6}}"$')
+                        self.assertRegex(bright_sec, rf'(?m)^{color_name} = "#[0-9a-f]{{6}}"$')
+                    blue = re.search(r'(?m)^blue = "(#[0-9a-f]{6})"$', normal_sec).group(1)
+                    cyan = re.search(r'(?m)^cyan = "(#[0-9a-f]{6})"$', normal_sec).group(1)
+                    self.assertNotEqual(blue, cyan)
+
+    def test_miku_banners_are_gated_strictly_to_miku_presets(self):
+        for preset in ("miku_blueprint", "miku_cyber", "miku_snow", "miku_sakura"):
+            files = appearance.render_files({"preset": preset}, base=self.base)
+            self.assertIn("miku-blueprint-peek.png", files["swaync.css"])
+            self.assertIn("miku-surface-anyrun.png", files["anyrun.css"])
+        for preset in ("glacier", "violet", "graphite", "rose"):
+            files = appearance.render_files({"preset": preset}, base=self.base)
+            self.assertNotIn("miku-blueprint-peek.png", files["swaync.css"])
+            self.assertNotIn("miku-surface-anyrun.png", files["anyrun.css"])
+            self.assertIn("padding: 16px;", files["anyrun.css"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 已替代组件的离线恢复
 
-2026-10-11 按用户明确授权清理 Waybar 与 Kitty。旧组件不再安装或提供日常切换入口。Fuzzel dmenu、SwayNC、SwayBG、SwayIdle、SwayLock 仍承担功能，不属于已被完全替代的软件，继续保留，理由见 [组件清单](RUST_COMPONENTS.md)。旧的回退演练结果属于历史记录，不代表当前仍能调用已删除程序。
+2026-10-11 按用户明确授权清理 Waybar 与 Kitty；后续亦已移除 Fuzzel（由 Anyrun 与原生 GTK3 剪贴板/电源浮层 `clipboard_menu.py` / `power_menu.py` 替代）。旧组件不再安装或提供日常切换入口。SwayNC、SwayBG、SwayIdle、SwayLock 仍承担各自职责，继续保留，理由见 [组件清单](RUST_COMPONENTS.md)。旧的回退演练结果属于历史记录，不代表当前仍能调用已删除程序。
 
 当前必需组件安装：
 

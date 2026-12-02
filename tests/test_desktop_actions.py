@@ -40,7 +40,7 @@ class DesktopActionTests(unittest.TestCase):
         self.stub(self.root / "control.sh")
         shell=self.base/'shell';shell.mkdir()
         source=Path(__file__).resolve().parents[1]/'niri/shell'
-        for name in ('component_preferences.py','appearance.py','font_scale.py','session_identity.py'):
+        for name in ('component_preferences.py','appearance.py','theme_palettes.py','theme_renderers.py','font_scale.py','session_identity.py'):
             shutil.copy2(source/name,shell/name)
         shutil.copy2(source/'i18n.py',shell/'i18n.py')
         state=self.root/'state/selandia-niri';state.mkdir(parents=True)
@@ -223,6 +223,16 @@ if name == "alacritty" and os.environ.get("TEST_LANGUAGE_LOG"):
         self.assert_success(result)
         self.assertEqual(calls[0], ["python3", "-B", str(self.base / "shell/sleep_guard.py"), "toggle"])
         self.assertFalse(any(call[0] == "systemctl" for call in calls))
+
+    def test_ocr_calls_supported_subcommand_and_notifies_on_failure(self):
+        result, calls = self.invoke("ocr")
+        self.assert_success(result)
+        self.assertEqual(calls, [["python3", "-B", str(self.base / "shell/system_tweaks_backend.py"), "ocr"]])
+
+        result, calls = self.invoke("ocr", TEST_DESKTOP_STATUS="1", TEST_DESKTOP_STDOUT="No PNG in clipboard")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls[0], ["python3", "-B", str(self.base / "shell/system_tweaks_backend.py"), "ocr"])
+        self.assertEqual(calls[1][0], "notify-send")
 
 
 if __name__ == "__main__":

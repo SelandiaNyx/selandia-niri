@@ -198,8 +198,30 @@ class WallpaperTests(unittest.TestCase):
             item["type"] = "scene"
             command = wallpaper.playback_command(item, "live", assets=str(self.root), outputs=["DP-1", "HDMI-A-1"])
             self.assertEqual(command.count("--bg"), 2)
+            self.assertEqual(command[command.index("--layer") + 1], "bottom")
             self.assertIn("--silent", command)
             self.assertEqual(command[command.index("--assets-dir") + 1], str(self.root))
+            bg_cmd = wallpaper.playback_command(item, "live", assets=str(self.root), outputs=["DP-1"], engine={"layer": "background"})
+            self.assertEqual(bg_cmd[bg_cmd.index("--layer") + 1], "background")
+
+    def test_workshop_packaged_scene_pkg_is_supported_without_unpacked_scene_json(self):
+        folder = self.root / "library/431960/2462829726"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "preview.svg").write_bytes(self.picture.read_bytes())
+        (folder / "scene.pkg").write_bytes(b"PKGV0001")
+        (folder / "project.json").write_text(json.dumps({
+            "type": "scene", "title": "Workshop Scene", "preview": "preview.svg", "file": "scene.json"
+        }))
+        item = wallpaper.describe(folder)
+        self.assertEqual(item["type"], "scene")
+        self.assertEqual(Path(item["file"]).name, "scene.pkg")
+        with patch.object(wallpaper.shutil, "which", return_value="/test/bin/linux-wallpaperengine"):
+            cmd = wallpaper.playback_command(item, "live", assets=str(self.root), outputs=["DP-6"])
+        self.assertEqual(cmd[0], "linux-wallpaperengine")
+        self.assertEqual(cmd[cmd.index("--layer") + 1], "bottom")
+        # Without either scene.json or scene.pkg it remains unsupported.
+        (folder / "scene.pkg").unlink()
+        self.assertEqual(wallpaper.describe(folder)["type"], "unsupported")
 
     def test_image_activate_caches_fallback_and_preserves_manual_theme(self):
         with patch.object(wallpaper.subprocess, "run") as run, patch.object(appearance, "apply_settings") as theme:

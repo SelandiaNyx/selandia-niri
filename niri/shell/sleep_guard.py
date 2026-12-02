@@ -124,6 +124,14 @@ def set_awake(enabled):
         return _set_awake(enabled)
 
 
+def toggle():
+    path = preferences_path().with_name("power.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _set_awake(not status()["awake"])
+
+
 def _set_awake(enabled):
     if type(enabled) is not bool:
         raise ValueError("Stay-awake state must be boolean")
@@ -164,9 +172,7 @@ def _set_awake(enabled):
 def main():
     args = sys.argv[1:]
     if args == ["toggle"]:
-        current = status()
-        result = set_awake(not current["awake"])
-        print(result["detail"])
+        print(toggle()["detail"])
     elif args in (["on"], ["off"]):
         print(set_awake(args[0] == "on")["detail"])
     elif args == ["status"]:

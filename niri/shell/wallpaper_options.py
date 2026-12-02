@@ -10,6 +10,203 @@ MODES = ('fill', 'cover', 'stretch', 'fit', 'center', 'tile')
 RATINGS = ('everyone', 'questionable', 'mature')
 DISPLAY = {'mode': 'fill', 'transition': 'instant', 'duration': .6}
 FILTER = {'everyone': True, 'questionable': False, 'mature': False, 'unrated': False}
+ENGINE_FPS = (15, 24, 30, 60, 120, 144, 160)
+HWDEC_MODES = ('auto', 'vaapi', 'no')
+ENGINE_LAYERS = ('bottom', 'background')
+MONITOR_LAYOUTS = ('clone', 'per-monitor', 'span')
+ENGINE = {
+    'fps': 60,
+    'layer': 'bottom',
+    'mouse': True,
+    'parallax': True,
+    'particles': True,
+    'pause_fullscreen': True,
+    'speed': 1.0,
+    'hwdec': 'auto',
+    'auto_mute': False,
+}
+MONITORS = {'layout': 'clone', 'assignments': {}}
+WALLPAPER_PROPS_DEFAULT = {
+    'alignment': '',
+    'speed': None,
+    'brightness': 0,
+    'contrast': 0,
+    'saturation': 0,
+    'hue': 0,
+    'schemecolor': '',
+}
+
+
+def engine(value):
+    result = dict(ENGINE)
+    if isinstance(value, dict):
+        fps = value.get('fps')
+        if type(fps) is int and fps in ENGINE_FPS:
+            result['fps'] = fps
+        if value.get('layer') in ENGINE_LAYERS:
+            result['layer'] = value['layer']
+        for key in ('mouse', 'parallax', 'particles', 'pause_fullscreen', 'auto_mute'):
+            if type(value.get(key)) is bool:
+                result[key] = value[key]
+        speed = value.get('speed')
+        if type(speed) in (int, float) and math.isfinite(speed) and 0.25 <= float(speed) <= 2.0:
+            result['speed'] = round(float(speed), 2)
+        if value.get('hwdec') in HWDEC_MODES:
+            result['hwdec'] = value['hwdec']
+    return result
+
+
+def normalize_wallpaper_prop_entry(raw):
+    out = dict(WALLPAPER_PROPS_DEFAULT)
+    if not isinstance(raw, dict):
+        return out
+    align = raw.get('alignment')
+    if align in ('', *MODES):
+        out['alignment'] = align
+    spd = raw.get('speed')
+    if spd is None:
+        out['speed'] = None
+    elif type(spd) in (int, float) and math.isfinite(spd) and 0.25 <= float(spd) <= 2.0:
+        out['speed'] = round(float(spd), 2)
+    for key in ('brightness', 'contrast', 'saturation', 'hue'):
+        val = raw.get(key)
+        if type(val) in (int, float) and math.isfinite(val):
+            out[key] = max(-100, min(100, int(round(val))))
+    sc = raw.get('schemecolor')
+    if isinstance(sc, str) and len(sc) <= 48 and all(ord(c) >= 32 for c in sc):
+        out['schemecolor'] = sc.strip()
+    return out
+
+
+def wallpaper_properties(value, clean):
+    result = {}
+    if not isinstance(value, dict) or len(value) > 500:
+        return result
+    for path, raw in value.items():
+        if not isinstance(raw, dict):
+            continue
+        try:
+            key_path = str(clean(path))
+        except (OSError, ValueError, TypeError):
+            continue
+        entry = normalize_wallpaper_prop_entry(raw)
+        if entry != WALLPAPER_PROPS_DEFAULT:
+            result[key_path] = entry
+    return result
+
+
+def _clean_scene_prop_dict(raw):
+    cleaned = {}
+    if not isinstance(raw, dict) or len(raw) > 128:
+        return cleaned
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k or len(k) > 128:
+            continue
+        if any(not (ch.isalnum() or ch in '_.-') for ch in k):
+            continue
+        sv = str(v)
+        if len(sv) > 256 or any(ord(ch) < 32 for ch in sv):
+            continue
+        cleaned[k] = sv
+    return cleaned
+
+
+def presets(value, clean):
+    result = {}
+    if not isinstance(value, dict) or len(value) > 500:
+        return result
+    for path, raw_map in value.items():
+        if not isinstance(raw_map, dict) or len(raw_map) > 32:
+            continue
+        try:
+            key_path = str(clean(path))
+        except (OSError, ValueError, TypeError):
+            continue
+        cleaned_map = {}
+        for pname, payload in raw_map.items():
+            if not isinstance(pname, str) or not isinstance(payload, dict):
+                continue
+            name = ' '.join(pname.split())[:48]
+            if not name or any(ord(c) < 32 for c in name):
+                continue
+            entry = {
+                'scene_properties': _clean_scene_prop_dict(payload.get('scene_properties')),
+                'wallpaper_properties': normalize_wallpaper_prop_entry(payload.get('wallpaper_properties')),
+            }
+            audio = payload.get('audio')
+            if isinstance(audio, dict):
+                vol = audio.get('volume')
+                muted = audio.get('muted')
+                if type(vol) in (int, float) and math.isfinite(vol) and type(muted) is bool:
+                    entry['audio'] = {'muted': muted, 'volume': max(0, min(100, int(round(vol))))}
+            cleaned_map[name] = entry
+        if cleaned_map:
+            result[key_path] = cleaned_map
+    return result
+
+
+def favorites(value, clean):
+    if not isinstance(value, list) or len(value) > 1000:
+        return []
+    out = []
+    seen = set()
+    for raw in value:
+        try:
+            p = str(clean(raw))
+        except (OSError, ValueError, TypeError):
+            continue
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def monitors(value, clean):
+    result = {'layout': 'clone', 'assignments': {}}
+    if not isinstance(value, dict):
+        return result
+    if value.get('layout') in MONITOR_LAYOUTS:
+        result['layout'] = value['layout']
+    raw_assign = value.get('assignments')
+    if isinstance(raw_assign, dict) and len(raw_assign) <= 16:
+        for out_name, entry in raw_assign.items():
+            if not isinstance(out_name, str) or not out_name or len(out_name) > 64 or not isinstance(entry, dict):
+                continue
+            mode = entry.get('mode', 'live')
+            if mode not in ('live', 'preview'):
+                continue
+            try:
+                p = str(clean(entry.get('path', '')))
+            except (OSError, ValueError, TypeError):
+                continue
+            result['assignments'][out_name] = {'path': p, 'mode': mode}
+    return result
+
+
+def scene_properties(value, clean):
+    result = {}
+    if not isinstance(value, dict) or len(value) > 500:
+        return result
+    for path, props in value.items():
+        if not isinstance(props, dict) or len(props) > 128:
+            continue
+        try:
+            key_path = str(clean(path))
+        except (OSError, ValueError, TypeError):
+            continue
+        cleaned = {}
+        for k, v in props.items():
+            if not isinstance(k, str) or not k or len(k) > 80:
+                continue
+            if any(not (ch.isalnum() or ch in '_.-') for ch in k):
+                continue
+            sv = str(v)
+            if len(sv) > 256 or any(ord(ch) < 32 for ch in sv):
+                continue
+            cleaned[k] = sv
+        if cleaned:
+            result[key_path] = cleaned
+    return result
 
 
 def display(value):

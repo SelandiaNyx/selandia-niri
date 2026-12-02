@@ -1,4 +1,4 @@
-"""Native Network Center: Wi-Fi scan/connect, active IP/DNS, saved profiles & hotspot."""
+"""Network, VPN, and Proxy page: NetworkManager Wi-Fi/Ethernet, Tailscale, session proxy, and DNS."""
 from __future__ import annotations
 
 import shutil
@@ -13,7 +13,6 @@ from control_widgets import (
     grid_add,
     icon,
     inline_confirm_bar,
-    nyx_guide_banner,
     pack,
     setting_row,
     status_badge,
@@ -22,9 +21,24 @@ from control_widgets import (
 )
 from i18n import tr
 import network_backend as backend
+from omni_ui import (
+    DependencyStrip,
+    SubtabBar,
+    bento_card,
+    omni_combo,
+    omni_entry,
+    omni_segmented,
+    omni_switch,
+)
 
 
 class NetworkPage(Gtk.Box):
+    SUBTABS = (
+        ("lan", "Wi-Fi & Ethernet", "无线与有线"),
+        ("vpn", "VPN & Mesh", "VPN 与组网"),
+        ("proxy", "Proxy & DNS", "代理与 DNS"),
+    )
+
     def __init__(self, panel):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.panel = panel
@@ -32,27 +46,41 @@ class NetworkPage(Gtk.Box):
         self.loaded = False
         self._guard = False
         self._connect_ssid = None
+        self._hotspot_active = False
+        self._hotspot_info: dict | None = None
 
-        pack(self, nyx_guide_banner(
-            "network",
-            tr("Scan and join Wi-Fi, manage saved Ethernet/VPN profiles, or start a personal hotspot right here.",
-               "在这里直接扫描并连接 Wi-Fi、查看当前 IP 与 DNS、管理已保存连接/VPN 或一键开启热点。"),
-            skin=None,
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
+        self.subtabs = SubtabBar(self.SUBTABS, lambda k: self.stack.set_visible_child_name(k))
+        pack(self, self.subtabs)
 
         self.notice = pack(self, wrap_label("", "hint"))
+        self.notice.set_selectable(True)
         self.notice.set_no_show_all(True)
 
-        wide = getattr(panel, "panel_width", 1200) >= 1020
-        grid = pack(self, card_grid(wide, 12))
+        self.stack = Gtk.Stack()
+        self.stack.set_hhomogeneous(False)
+        self.stack.set_vhomogeneous(False)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(120)
 
-        # Left column: Wi-Fi controls + scanned networks
-        wifi_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(wifi_card, wrap_label(tr("WI-FI & HOTSPOT", "无线网络与热点"), "section-title"))
+        wide = getattr(panel, "panel_width", 1200) >= 1020
+        self.stack.add_named(self._build_lan(wide), "lan")
+        self.stack.add_named(self._build_vpn(wide), "vpn")
+        self.stack.add_named(self._build_proxy(wide), "proxy")
+        pack(self, self.stack, True)
+
+    def _build_lan(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        grid = pack(page, card_grid(wide, 12))
+
+        wifi_card = bento_card(tr("WI-FI & HOTSPOT", "无线网络与热点"),
+                               tr("Manage Wi-Fi radio, scan access points, join networks, and toggle hotspot via NetworkManager",
+                                  "通过 NetworkManager 控制无线开关、扫描接入点、连接网络与启停热点"),
+                               icon_name="network-wireless-symbolic", live=True)
         self.wifi_switch = Gtk.Switch()
         self.wifi_switch.connect("state-set", self._on_wifi_toggle)
         pack(wifi_card, setting_row(tr("Wi-Fi radio", "Wi-Fi 开关"), self.wifi_switch,
-                                    tr("Scan nearby access points and connect directly", "开启后可扫描附近无线网络并直接输入密码连接")))
+                                    tr("Toggle wireless network adapter via nmcli", "通过 nmcli 控制无线网卡射频开关")))
 
         ctrl_row = pack(wifi_card, Gtk.Box(spacing=8))
         self.scan_btn = style(Gtk.Button(label=tr("Scan Wi-Fi", "扫描附近网络")), "accent-button")
@@ -62,7 +90,6 @@ class NetworkPage(Gtk.Box):
         pack(ctrl_row, self.scan_btn, True)
         pack(ctrl_row, self.hotspot_btn, True)
 
-        # Inline password bar (shown only when joining a secured AP)
         self.pw_box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "data-row")
         self.pw_title = pack(self.pw_box, wrap_label("", "control-label"))
         pw_row = pack(self.pw_box, Gtk.Box(spacing=8))
@@ -82,31 +109,76 @@ class NetworkPage(Gtk.Box):
         self.ap_list = pack(wifi_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         grid_add(grid, wifi_card)
 
-        # Right column: Active interfaces + Saved profiles
         right_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-
-        active_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        hdr = pack(active_card, Gtk.Box(spacing=8))
-        pack(hdr, wrap_label(tr("ACTIVE CONNECTIONS", "当前活动连接"), "section-title"), True)
-        refresh_btn = style(Gtk.Button(label=tr("Refresh", "刷新")), "small-button")
-        refresh_btn.connect("clicked", lambda _: self.refresh(rescan=False))
-        pack(hdr, refresh_btn)
+        ref_btn = style(Gtk.Button(label=tr("Refresh", "刷新")), "small-button")
+        ref_btn.connect("clicked", lambda _: self.refresh(rescan=False))
+        active_card = bento_card(tr("ACTIVE INTERFACES", "当前活动连接"),
+                                 icon_name="network-wired-symbolic", live=True, header_extra=ref_btn)
         self.active_box = pack(active_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         pack(right_col, active_card)
 
-        prof_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        pack(prof_card, wrap_label(tr("SAVED PROFILES & VPN", "已保存配置与 VPN"), "section-title"))
+        prof_card = bento_card(tr("SAVED PROFILES & LINK POLICY", "已保存网络与连接策略"),
+                               icon_name="network-workgroup-symbolic", live=True)
         self.confirm_slot = pack(prof_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         self.confirm_slot.set_no_show_all(True)
         self.profile_box = pack(prof_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
-        if shutil.which("nm-connection-editor"):
-            adv = style(Gtk.Button(label=tr("Advanced IP / VPN editor…", "高级 IP / DNS / VPN 编辑器…")), "small-button")
-            adv.connect("clicked", lambda _: self.panel.launch_external(["nm-connection-editor"]))
-            pack(prof_card, adv)
+        pack(prof_card, omni_switch(self.panel, "net.metered", tr("Metered connection (limit background updates)", "按流量计费连接（限制后台更新）"))[0])
         pack(right_col, prof_card)
         grid_add(grid, right_col)
+        return page
 
-        self._hotspot_active = False
+    def _build_vpn(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        grid = pack(page, card_grid(wide, 12))
+
+        ts = bento_card(tr("TAILSCALE MESH VPN", "Tailscale 异地组网"),
+                        tr("Connects this host to your Tailscale tailnet via tailscaled", "通过 tailscaled 守护进程接入 Tailscale 虚拟组网"),
+                        icon_name="network-workgroup-symbolic", live=True, requires=("tailscale",))
+        pack(ts, omni_switch(self.panel, "net.tailscale_active", tr("Connect to Tailnet", "接入 Tailscale 网络"),
+                             tr("Runs tailscale up / down via Polkit", "通过 Polkit 授权启停 Tailscale 连接"))[0])
+        grid_add(grid, ts, full_width=True)
+        return page
+
+    def _build_proxy(self, wide: bool) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        grid = pack(page, card_grid(wide, 12))
+
+        px = bento_card(tr("SESSION SYSTEM PROXY", "会话级系统代理"),
+                        tr("Writes ~/.config/environment.d/95-selandia-proxy.conf and syncs systemd --user",
+                           "写入 ~/.config/environment.d/95-selandia-proxy.conf 并同步至 systemd 用户会话"),
+                        icon_name="preferences-system-network-proxy-symbolic", live=True)
+        pack(px, omni_segmented(self.panel, "net.proxy_mode", tr("Proxy mode", "代理模式"), [
+            ("direct", tr("Direct", "直连")),
+            ("manual", tr("Manual Proxy", "手动代理")),
+        ])[0])
+        pack(px, omni_entry(self.panel, "net.proxy_http", tr("HTTP / HTTPS Proxy", "HTTP / HTTPS 代理地址"), "127.0.0.1:7897", button_label=tr("Apply", "保存"))[0])
+        pack(px, omni_entry(self.panel, "net.proxy_socks", tr("SOCKS5 Proxy", "SOCKS5 代理地址"), "127.0.0.1:7897", button_label=tr("Apply", "保存"))[0])
+        pack(px, omni_entry(self.panel, "net.proxy_bypass", tr("Bypass hosts (NO_PROXY)", "忽略代理列表（NO_PROXY）"), "localhost,127.0.0.1", button_label=tr("Save", "保存"))[0])
+        grid_add(grid, px)
+
+        dns = bento_card(tr("DNS RESOLVER & IPv6", "DNS 与 IPv6 配置"),
+                         tr("Applies DNS servers and IPv6 method to the active NetworkManager connection",
+                            "直接修改当前活动 NetworkManager 连接的 DNS 与 IPv6 策略"),
+                         icon_name="network-transmit-receive-symbolic", live=True)
+        pack(dns, omni_combo(self.panel, "net.dns_preset", tr("DNS provider preset", "DNS 上游预设"), [
+            ("auto", tr("Automatic (DHCP)", "自动（DHCP）")),
+            ("cloudflare", "Cloudflare (1.1.1.1)"),
+            ("alidns", tr("AliDNS (223.5.5.5)", "阿里 DNS（223.5.5.5）")),
+            ("quad9", "Quad9 (9.9.9.9)"),
+        ])[0])
+        pack(dns, omni_segmented(self.panel, "net.ipv6_mode", tr("IPv6 mode", "IPv6 模式"), [
+            ("auto", tr("Auto", "自动")),
+            ("disabled", tr("Disabled", "禁用")),
+        ])[0])
+        grid_add(grid, dns)
+        return page
+
+    def select_subtab(self, key: str | None):
+        if key:
+            self.subtabs.select(key, notify=True)
+
+    def cycle_subtab(self, delta: int):
+        self.subtabs.cycle(delta)
 
     def _set_notice(self, message: str):
         self.notice.set_text(message)
@@ -133,7 +205,19 @@ class NetworkPage(Gtk.Box):
             self.busy = False
             self.loaded = True
             self.scan_btn.set_sensitive(state.get("wifi_enabled", False))
-            self._set_notice("" if state.get("available") else tr("NetworkManager is unavailable.", "NetworkManager 不可用。"))
+            if not state.get("available"):
+                self._set_notice(tr("NetworkManager is unavailable.", "NetworkManager 不可用。"))
+            elif state.get("hotspot_active") and self._hotspot_info and self._hotspot_info.get("password"):
+                ssid = self._hotspot_info.get("ssid") or "Selandia-Hotspot"
+                pwd = self._hotspot_info["password"]
+                self._set_notice(tr(
+                    f"Hotspot active — SSID: {ssid} · Password: {pwd}",
+                    f"个人热点已开启 — 名称：{ssid} · 密码：{pwd}",
+                ))
+            else:
+                if not state.get("hotspot_active"):
+                    self._hotspot_info = None
+                self._set_notice("")
             self._render(state)
 
         def failed(err):
@@ -153,7 +237,6 @@ class NetworkPage(Gtk.Box):
         self.hotspot_btn.set_label(tr("Stop hotspot", "关闭个人热点") if self._hotspot_active else tr("Start hotspot", "开启个人热点"))
         self.hotspot_btn.set_sensitive(wifi_on)
 
-        # Active devices
         for child in self.active_box.get_children():
             child.destroy()
         actives = state.get("active") or []
@@ -176,7 +259,6 @@ class NetworkPage(Gtk.Box):
             ))
         self.active_box.show_all()
 
-        # Wi-Fi AP list
         for child in self.ap_list.get_children():
             child.destroy()
         if not wifi_on:
@@ -198,12 +280,9 @@ class NetworkPage(Gtk.Box):
                 else:
                     action = style(Gtk.Button(label=tr("Connect", "连接")), "small-button")
                     action.connect("clicked", lambda _b, item=ap: self._on_join_ap(item))
-                pack(self.ap_list, data_row(
-                    icon("network-wireless-symbolic", 16), info, action,
-                ))
+                pack(self.ap_list, data_row(icon("network-wireless-symbolic", 16), info, action))
         self.ap_list.show_all()
 
-        # Saved profiles
         for child in self.profile_box.get_children():
             child.destroy()
         profiles = state.get("profiles") or []
@@ -223,7 +302,7 @@ class NetworkPage(Gtk.Box):
             pack(self.profile_box, data_row(info, toggle, forget))
         self.profile_box.show_all()
 
-    def _on_wifi_toggle(self, switch, state):
+    def _on_wifi_toggle(self, _switch, state):
         if self._guard:
             return False
         self._set_notice(tr("Updating Wi-Fi radio…", "正在切换 Wi-Fi 开关…"))
@@ -288,19 +367,16 @@ class NetworkPage(Gtk.Box):
 
     def _do_forget(self, uuid: str):
         self._clear_confirm()
-        self.panel.work(
-            lambda: backend.forget_profile(uuid),
-            lambda _: self.refresh(),
-            lambda err: self._set_notice(str(err)),
-            commit=True,
-        )
+        self.panel.work(lambda: backend.forget_profile(uuid), lambda _: self.refresh(),
+                        lambda err: self._set_notice(str(err)), commit=True)
 
     def _on_hotspot(self, *_):
         target = not self._hotspot_active
         self._set_notice(tr("Updating hotspot…", "正在切换个人热点…"))
-        self.panel.work(
-            lambda: backend.toggle_hotspot(target),
-            lambda _: self.refresh(),
-            lambda err: self._set_notice(str(err)),
-            commit=True,
-        )
+
+        def done(info):
+            self._hotspot_info = info if (isinstance(info, dict) and info.get("active")) else None
+            self.refresh()
+
+        self.panel.work(lambda: backend.toggle_hotspot(target), done,
+                        lambda err: self._set_notice(str(err)), commit=True)

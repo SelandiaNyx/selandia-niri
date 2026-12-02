@@ -83,7 +83,7 @@ unsafe fn walk(widget:*mut c_void,window:*mut c_void,rectangles:&mut Vec<(Rect,i
             if island {*kind="island";} else if class(widget,b"clock\0") || class(widget,b"bar-right\0") {*kind="right";}
             let(mut x,mut y)=(0,0);
             if gtk_widget_translate_coordinates(widget,window,0,0,&mut x,&mut y)!=0 {
-                rectangles.push((Rect{x,y,width:gtk_widget_get_allocated_width(widget),height:gtk_widget_get_allocated_height(widget)},if island {22} else {gtk_widget_get_allocated_height(widget)/2}));
+                rectangles.push((Rect{x,y,width:gtk_widget_get_allocated_width(widget),height:gtk_widget_get_allocated_height(widget)},if island {6} else {4}));
             }
             if island && stop_at_island {return;} // The whole capsule contains all of its controls.
         }
@@ -174,6 +174,13 @@ unsafe fn update(widget:*mut c_void) {
 }
 unsafe extern "C" fn allocated(widget:*mut c_void,_allocation:*mut c_void,_data:*mut c_void){unsafe {update(widget);}}
 unsafe extern "C" fn mapped(widget:*mut c_void,_event:*mut c_void,_data:*mut c_void)->c_int{unsafe {update(widget);}0}
+unsafe extern "C" fn destroyed(widget:*mut c_void,_data:*mut c_void){
+    if let Some(map)=CACHE.get() {
+        if let Ok(mut guard)=map.lock() {
+            guard.remove(&(widget as usize));
+        }
+    }
+}
 unsafe fn attach(window:*mut c_void) {
     unsafe {
         if g_type_check_instance_is_a(window,gtk_window_get_type())==0{return;}
@@ -182,6 +189,7 @@ unsafe fn attach(window:*mut c_void) {
             g_object_set_data(window,key,1usize as *mut c_void);
             g_signal_connect_data(window,b"size-allocate\0".as_ptr().cast(),std::mem::transmute(allocated as unsafe extern "C" fn(*mut c_void,*mut c_void,*mut c_void)),std::ptr::null_mut(),std::ptr::null_mut(),1);
             g_signal_connect_data(window,b"map-event\0".as_ptr().cast(),std::mem::transmute(mapped as unsafe extern "C" fn(*mut c_void,*mut c_void,*mut c_void)->c_int),std::ptr::null_mut(),std::ptr::null_mut(),1);
+            g_signal_connect_data(window,b"destroy\0".as_ptr().cast(),std::mem::transmute(destroyed as unsafe extern "C" fn(*mut c_void,*mut c_void)),std::ptr::null_mut(),std::ptr::null_mut(),0);
         }
         update(window);
     }

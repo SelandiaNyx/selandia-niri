@@ -224,3 +224,47 @@ class WallpaperAudioTests(unittest.TestCase):
         with patch.object(audio.subprocess, "run", side_effect=run), patch.object(audio.os, "getpgid", return_value=999), self.assertRaises(RuntimeError):
             audio.sync_streams(999, {"muted": True, "volume": 50}, fields={"muted"}, strict=True)
         self.assertEqual(len(mutations), 1)
+
+    def test_wait_for_sinks_waits_for_saved_wireplumber_target(self):
+        wp_state = self.root / "wireplumber"
+        wp_state.mkdir(parents=True)
+        (wp_state / "stream-properties").write_text(
+            '[stream-properties]\n'
+            'Output/Audio:application.name:mpv={"target":"alsa_output.usb-headset.analog-stereo", "mute":false}\n',
+            encoding="utf-8",
+        )
+        replies = [
+            subprocess.CompletedProcess(["pactl"], 0, "66\talsa_output.pci-speakers.analog-stereo\tPipeWire\tRUNNING\n"),
+            subprocess.CompletedProcess(["pactl"], 0,
+                "66\talsa_output.pci-speakers.analog-stereo\tPipeWire\tRUNNING\n"
+                "64\talsa_output.usb-headset.analog-stereo\tPipeWire\tSUSPENDED\n"),
+        ]
+        with patch.object(audio.shutil, "which", return_value="/test/bin"), \
+                patch.object(audio.subprocess, "run", side_effect=replies) as run, \
+                patch.object(audio.time, "sleep") as sleep:
+            self.assertTrue(audio.wait_for_sinks("video", timeout=2.0, poll_interval=0.05))
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_wait_for_sinks_ignores_auto_null_when_no_target_saved(self):
+        replies = [
+            subprocess.CompletedProcess(["pactl"], 0, "1\tauto_null\tPipeWire\tIDLE\n"),
+            subprocess.CompletedProcess(["pactl"], 0, "66\talsa_output.pci-speakers.analog-stereo\tPipeWire\tIDLE\n"),
+        ]
+        with patch.object(audio.shutil, "which", return_value="/test/bin"), \
+                patch.object(audio.subprocess, "run", side_effect=replies) as run, \
+                patch.object(audio.time, "sleep"):
+            self.assertTrue(audio.wait_for_sinks("video", timeout=2.0, poll_interval=0.05))
+        self.assertEqual(run.call_count, 2)
+
+    def test_wait_for_sinks_returns_false_on_timeout_or_unavailable_server(self):
+        clock = iter([0.0, 0.1, 0.25])
+        with patch.object(audio.shutil, "which", return_value="/test/bin"), \
+                patch.object(audio.subprocess, "run", return_value=subprocess.CompletedProcess(["pactl"], 0, "")), \
+                patch.object(audio.time, "monotonic", side_effect=clock), \
+                patch.object(audio.time, "sleep"):
+            self.assertFalse(audio.wait_for_sinks("video", timeout=0.2, poll_interval=0.1))
+        with patch.object(audio.shutil, "which", return_value="/test/bin"), \
+                patch.object(audio.subprocess, "run", return_value=subprocess.CompletedProcess(["pactl"], 1, "")) as run:
+            self.assertFalse(audio.wait_for_sinks("video", timeout=2.0))
+        self.assertEqual(run.call_count, 1)

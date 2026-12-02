@@ -1,4 +1,4 @@
-"""Native BlueZ D-Bus Bluetooth Center: scan, pair, connect, trust & battery."""
+"""Bluetooth page: BlueZ D-Bus adapter power, discovery, pairing, battery status, and boot policy."""
 from __future__ import annotations
 
 import shutil
@@ -15,7 +15,6 @@ from control_widgets import (
     grid_add,
     icon,
     inline_confirm_bar,
-    nyx_guide_banner,
     pack,
     setting_row,
     status_badge,
@@ -23,6 +22,7 @@ from control_widgets import (
     wrap_label,
 )
 from i18n import tr
+from omni_ui import DependencyStrip, bento_card, omni_combo, omni_slider, omni_switch
 
 
 class BluetoothPage(Gtk.Box):
@@ -34,25 +34,22 @@ class BluetoothPage(Gtk.Box):
         self._guard = False
         self._scan_timer = None
         self._poll_timer = None
+        self._discovering = False
 
-        pack(self, nyx_guide_banner(
-            "bluetooth",
-            tr("Powered directly by BlueZ D-Bus: scan, pair, connect, check battery levels and configure boot AutoEnable.",
-               "直连系统 BlueZ 总线：支持原机扫描、配对、连接、耳机与键鼠电量读取及开机自启策略，无需额外工具。"),
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
 
         self.notice = pack(self, wrap_label("", "hint"))
         self.notice.set_no_show_all(True)
 
-        # Adapter bar
-        adapter_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(adapter_card, wrap_label(tr("BLUETOOTH ADAPTER", "蓝牙适配器"), "section-title"))
+        adapter_card = bento_card(tr("BLUETOOTH ADAPTER", "蓝牙适配器"),
+                                  tr("Controls BlueZ over D-Bus for power, discovery, pairing, trust, and battery reporting",
+                                     "通过 BlueZ 总线控制适配器电源、扫描配对、信任状态与电量读取"),
+                                  icon_name="bluetooth-active-symbolic", live=True)
         self.power_switch = Gtk.Switch()
         self.power_switch.connect("state-set", self._on_power_toggle)
-        self.adapter_title = tr("Bluetooth power", "蓝牙开关")
-        pack(adapter_card, setting_row(self.adapter_title, self.power_switch,
-                                       tr("Enable adapter to connect paired devices or discover new ones",
-                                          "开启后即可连接已配对设备或扫描周围新设备")))
+        pack(adapter_card, setting_row(tr("Bluetooth power", "蓝牙开关"), self.power_switch,
+                                       tr("Power on the adapter to connect paired devices or scan nearby",
+                                          "开启后可连接已配对设备或扫描附近设备")))
         btn_row = pack(adapter_card, Gtk.Box(spacing=8))
         self.scan_btn = style(Gtk.Button(label=tr("Scan nearby devices (15s)", "扫描附近设备（15 秒）")), "accent-button")
         self.scan_btn.connect("clicked", lambda _: self._toggle_scan())
@@ -60,10 +57,6 @@ class BluetoothPage(Gtk.Box):
         refresh_btn.connect("clicked", lambda _: self.refresh())
         pack(btn_row, self.scan_btn, True)
         pack(btn_row, refresh_btn)
-        if shutil.which("blueman-manager"):
-            adv = style(Gtk.Button(label=tr("Blueman…", "高级蓝牙管理器…")), "small-button")
-            adv.connect("clicked", lambda _: self.panel.launch_external(["blueman-manager"]))
-            pack(btn_row, adv)
         self.confirm_slot = pack(adapter_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         self.confirm_slot.set_no_show_all(True)
         pack(self, adapter_card)
@@ -71,18 +64,23 @@ class BluetoothPage(Gtk.Box):
         wide = getattr(panel, "panel_width", 1200) >= 1020
         grid = pack(self, card_grid(wide, 12))
 
-        paired_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        pack(paired_card, wrap_label(tr("PAIRED DEVICES", "已配对设备"), "section-title"))
+        paired_card = bento_card(tr("PAIRED DEVICES", "已配对设备"), icon_name="audio-headphones-symbolic", live=True)
         self.paired_box = pack(paired_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         grid_add(grid, paired_card)
 
-        found_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
-        pack(found_card, wrap_label(tr("NEARBY DEVICES", "发现的新设备"), "section-title"))
+        found_card = bento_card(tr("NEARBY DEVICES", "附近设备"), icon_name="network-wireless-signal-good-symbolic", live=True)
         self.found_box = pack(found_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         grid_add(grid, found_card)
 
-        pack(self, BluetoothPolicyControls(panel))
-        self._discovering = False
+        # Adapter Discovery & Auto-Enable Policy
+        policy_card = bento_card(tr("ADAPTER VISIBILITY & BOOT POLICY", "蓝牙可见性与开机策略"),
+                                 tr("Sets BlueZ DiscoverableTimeout over D-Bus and default adapter power at login",
+                                    "通过 BlueZ 总线设置可被发现超时，并配置登录时默认电源策略"),
+                                 icon_name="bluetooth-active-symbolic", live=True)
+        pack(policy_card, omni_slider(self.panel, "bt.discoverable_timeout", tr("Discoverable timeout", "可发现超时"), 30, 300, 30, unit="s")[0])
+        pack(policy_card, BluetoothPolicyControls(panel))
+        pack(self, policy_card)
+
         self.connect("destroy", lambda *_: self.suspend())
 
     def _set_notice(self, message: str):
@@ -109,16 +107,15 @@ class BluetoothPage(Gtk.Box):
         if self.busy:
             return
         self.busy = True
+        self.panel.work(backend.read_state, self._done, self._failed)
 
-        def done(state):
-            self.busy = False
-            self._render(state)
+    def _done(self, state):
+        self.busy = False
+        self._render(state)
 
-        def failed(err):
-            self.busy = False
-            self._set_notice(str(err))
-
-        self.panel.work(backend.read_state, done, failed)
+    def _failed(self, err):
+        self.busy = False
+        self._set_notice(str(err))
 
     def _render(self, state: dict):
         adapter = state.get("adapter")
@@ -198,29 +195,20 @@ class BluetoothPage(Gtk.Box):
         if self._guard or not self.adapter_path:
             return False
         path = self.adapter_path
-        self.panel.work(
-            lambda: backend.set_power(path, bool(state)),
-            lambda _: self.refresh(),
-            lambda err: (self._set_notice(str(err)), self.refresh()),
-            commit=True,
-        )
+        self.panel.work(lambda: backend.set_power(path, bool(state)), lambda _: self.refresh(),
+                        lambda err: (self._set_notice(str(err)), self.refresh()), commit=True)
         return True
 
     def _toggle_scan(self):
         if not self.adapter_path:
             return
         path = self.adapter_path
-        target = not self._discovering
-        if not target:
+        if self._discovering:
             self.suspend()
             self.refresh()
             return
-        self.panel.work(
-            lambda: backend.set_discovery(path, True),
-            lambda _: self._start_scan_timers(),
-            lambda err: self._set_notice(str(err)),
-            commit=True,
-        )
+        self.panel.work(lambda: backend.set_discovery(path, True), lambda _: self._start_scan_timers(),
+                        lambda err: self._set_notice(str(err)), commit=True)
 
     def _start_scan_timers(self):
         self._discovering = True

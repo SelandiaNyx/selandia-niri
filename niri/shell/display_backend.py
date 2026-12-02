@@ -90,8 +90,23 @@ def read_outputs():
                            "scale": logical.get("scale", 1.0), "max_bpc": item.get("max_bpc"),
                            "transform": _transform(logical.get("transform", "normal")),
                            "x": logical.get("x", 0), "y": logical.get("y", 0), "vrr": bool(item.get("vrr_enabled"))}
-            outputs.append({"name": name, "description": " ".join(str(item.get(key) or "") for key in ("make", "model")).strip() or name,
-                            "modes": modes, "current": current, "vrr_supported": bool(item.get("vrr_supported"))})
+            make = str(item.get("make") or "").strip()
+            model = str(item.get("model") or "").strip()
+            serial = str(item.get("serial") or "").strip()
+            valid_serial = serial if (serial and set(serial) != {"0"}) else ""
+            edid_parts = [p for p in (make, model, valid_serial) if p]
+            edid_id = " ".join(edid_parts) if (make or model) else ""
+            outputs.append({
+                "name": name,
+                "make": make,
+                "model": model,
+                "serial": serial,
+                "edid_id": edid_id,
+                "description": " ".join(p for p in (make, model) if p) or name,
+                "modes": modes,
+                "current": current,
+                "vrr_supported": bool(item.get("vrr_supported")),
+            })
         return sorted(outputs, key=lambda output: output["name"])
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise RuntimeError(tr("Invalid Niri output response", "Niri 屏幕信息无效")) from error
@@ -137,7 +152,7 @@ def render_settings(outputs):
         if values["max_bpc"] is not None:
             lines.append(f'    max-bpc {values["max_bpc"]}')
         if values["vrr"]:
-            lines.append("    variable-refresh-rate")
+            lines.append("    variable-refresh-rate on-demand=true")
         lines.extend(["}", ""])
     return "\n".join(lines)
 
@@ -249,7 +264,7 @@ def _contents(path):
 
 def _validate_config(contents):
     main = (BASE / "config.kdl").read_text()
-    includes = re.findall(r'^\s*include\s+"([^"]+)"', main, re.M)
+    includes = re.findall(r'^\s*include\s+(?:optional=(?:true|false)\s+)?"([^"]+)"', main, re.M)
     if not includes or includes[0] != str(GENERATED):
         raise RuntimeError(tr("Display include must be first in config.kdl", "屏幕设置必须置于配置首个 include"))
     with tempfile.TemporaryDirectory(prefix="selandia-display-validate-") as temporary:
@@ -283,23 +298,27 @@ def _restore_runtime(transaction):
     """Restore any pre-existing temporary IPC settings, too, in the same session."""
     if transaction.get("socket") != os.environ.get("NIRI_SOCKET"):
         return
-    previous = transaction["previous_runtime"]
-    name = transaction["output"]
     try:
         _run("msg", "action", "load-config-file")
     except RuntimeError:
         pass
-    commands = [("mode", previous["mode"]), ("scale", str(previous["scale"])),
-                ("transform", previous["transform"]),
-                ("position", "set", "--", str(previous["x"]), str(previous["y"])),
-                ("vrr", "on" if previous["vrr"] else "off")]
-    if previous.get("max_bpc") in DEPTHS:
-        commands.append(("max-bpc", str(previous["max_bpc"])))
-    for arguments in commands:
-        try:
-            _run("msg", "output", name, *arguments)
-        except RuntimeError:
-            pass  # Restoring the original file still lets Niri reload its saved configuration.
+    previous_map = transaction.get("previous_runtimes")
+    if not isinstance(previous_map, dict):
+        previous_map = {transaction["output"]: transaction["previous_runtime"]}
+    for name, previous in previous_map.items():
+        if not isinstance(previous, dict):
+            continue
+        commands = [("mode", previous["mode"]), ("scale", str(previous["scale"])),
+                    ("transform", previous["transform"]),
+                    ("position", "set", "--", str(previous["x"]), str(previous["y"])),
+                    ("vrr", "--on-demand", "on") if previous["vrr"] else ("vrr", "off")]
+        if previous.get("max_bpc") in DEPTHS:
+            commands.append(("max-bpc", str(previous["max_bpc"])))
+        for arguments in commands:
+            try:
+                _run("msg", "output", name, *arguments)
+            except RuntimeError:
+                pass  # Restoring the original file still lets Niri reload its saved configuration.
 
 
 def _rollback(transaction):
@@ -322,25 +341,33 @@ def _finish_confirmation(transaction):
     (_state_dir() / "pending.json").unlink(missing_ok=True)
 
 
-def begin_apply(name, settings):
-    """Apply for fifteen seconds, returning the token required to keep changes."""
-    name = _name(name)
-    settings = validate_settings(settings)
-    outputs = {output["name"]: output for output in read_outputs()}
-    if name not in outputs or outputs[name]["current"] is None:
+def begin_apply_many(changes_by_output):
+    """Atomically validate and apply settings for one or more connected outputs."""
+    if not isinstance(changes_by_output, dict) or not changes_by_output:
         raise ValueError(tr("Choose an active connected display", "请选择已连接且启用的屏幕"))
-    output = outputs[name]
-    modes = output["modes"]
-    if "@" not in settings["mode"]:
-        matches = [mode for mode in modes if mode["mode"].split("@")[0] == settings["mode"]]
-        if matches:
-            settings["mode"] = max(matches, key=lambda mode: mode["refresh_rate"])["mode"]
-    if settings["mode"] not in {mode["mode"] for mode in modes}:
-        raise ValueError(tr("This mode is not reported by the display; choose an exact listed refresh rate", "屏幕不支持该模式，请选择列表中的准确刷新率"))
-    if settings["vrr"] and not output["vrr_supported"]:
-        raise ValueError(tr("This display does not report VRR support", "此屏幕未报告可变刷新率支持"))
-    if settings["max_bpc"] is not None and not max_bpc_supported():
-        raise ValueError(tr("This Niri version does not support max-bpc; upgrade Niri first", "当前 Niri 不支持位深设置，需先升级 Niri"))
+    outputs = {output["name"]: output for output in read_outputs()}
+    normalized = {}
+    previous_runtimes = {}
+    for raw_name, raw_settings in changes_by_output.items():
+        name = _name(raw_name)
+        settings = validate_settings(raw_settings)
+        if name not in outputs or outputs[name]["current"] is None:
+            raise ValueError(tr("Choose an active connected display", "请选择已连接且启用的屏幕"))
+        output = outputs[name]
+        modes = output["modes"]
+        if "@" not in settings["mode"]:
+            matches = [mode for mode in modes if mode["mode"].split("@")[0] == settings["mode"]]
+            if matches:
+                settings["mode"] = max(matches, key=lambda mode: mode["refresh_rate"])["mode"]
+        if settings["mode"] not in {mode["mode"] for mode in modes}:
+            raise ValueError(tr("This mode is not reported by the display; choose an exact listed refresh rate", "屏幕不支持该模式，请选择列表中的准确刷新率"))
+        if settings["vrr"] and not output["vrr_supported"]:
+            raise ValueError(tr("This display does not report VRR support", "此屏幕未报告可变刷新率支持"))
+        if settings["max_bpc"] is not None and not max_bpc_supported():
+            raise ValueError(tr("This Niri version does not support max-bpc; upgrade Niri first", "当前 Niri 不支持位深设置，需先升级 Niri"))
+        normalized[name] = settings
+        previous_runtimes[name] = output["current"]
+    primary_name = next(iter(normalized))
     with _lock():
         pending = _read_json(_state_dir() / "pending.json")
         if pending:
@@ -352,17 +379,20 @@ def begin_apply(name, settings):
                 raise RuntimeError(tr("Confirm or revert the previous preview first", "请先确认或恢复上一次屏幕预览"))
         saved = _saved()
         previous = _contents(BASE / GENERATED)
-        if previous not in (None, render_settings(saved)):
+        expected = render_settings(saved)
+        legacy_expected = expected.replace("variable-refresh-rate on-demand=true", "variable-refresh-rate")
+        if previous not in (None, expected, legacy_expected):
             raise RuntimeError(tr("Generated display settings were edited; edits preserved", "自动生成的屏幕配置被手动修改，已保留改动"))
-        updated = {**saved, name: settings}
+        updated = {**saved, **normalized}
         contents = render_settings(updated)
         _validate_config(contents)
         if _contents(BASE / GENERATED) != previous:
             raise RuntimeError(tr("Display file changed during validation", "校验期间屏幕配置已变更"))
         token = uuid.uuid4().hex
         pending = {"version": 1, "token": token, "deadline": time.time() + CONFIRM_SECONDS,
-                   "output": name, "previous_contents": previous, "applied_hash": _digest(contents),
-                   "new_settings": updated, "previous_runtime": output["current"],
+                   "output": primary_name, "previous_contents": previous, "applied_hash": _digest(contents),
+                   "new_settings": updated, "previous_runtime": previous_runtimes[primary_name],
+                   "previous_runtimes": previous_runtimes,
                    "socket": os.environ.get("NIRI_SOCKET"), "phase": "preview"}
         _write_json(_state_dir() / "pending.json", pending)
         try:
@@ -375,6 +405,11 @@ def begin_apply(name, settings):
             _rollback(pending)
             raise
         return token
+
+
+def begin_apply(name, settings):
+    """Apply for fifteen seconds, returning the token required to keep changes."""
+    return begin_apply_many({name: settings})
 
 
 def confirm(token):

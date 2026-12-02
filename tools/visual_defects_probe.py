@@ -17,6 +17,8 @@ import appearance
 import session_probe
 import panel_probe
 from panel_probe import Gtk, Gdk, PanelInteractionTests, pump_until
+import gi
+gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf
 
 ARTIFACTS = ROOT / '.validation/visual-defects-20261010'

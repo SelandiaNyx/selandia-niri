@@ -32,19 +32,24 @@ class TestSettingsNavigation(unittest.TestCase):
         self.nav = SettingsNavigation(self.panel)
         self.addCleanup(self.nav.destroy)
 
-    def test_eighteen_categories_registered(self):
-        self.assertEqual(len(PAGE_KEYS), 18)
-        self.assertEqual(len(self.nav.rows), 18)
-        self.assertIn("notifications", self.nav.rows)
-        self.assertIn("quick", self.nav.rows)
-        self.assertIn("monitor", self.nav.rows)
-        self.assertIn("bluetooth", self.nav.rows)
-        self.assertIn("storage", self.nav.rows)
-        self.assertIn("packages", self.nav.rows)
-        # Legacy aliases resolve cleanly to new canonical pages and subtabs.
+    def test_twenty_four_categories_registered(self):
+        self.assertEqual(len(PAGE_KEYS), 25)
+        self.assertEqual(len(self.nav.rows), 25)
+        for key in (
+            "quick", "performance", "gaming", "network", "bluetooth", "remote",
+            "displays", "sound", "input", "storage", "appearance", "wallpapers",
+            "desktop", "capture", "monitor", "configs", "services", "logs", "packages",
+            "backup", "virtualization", "security", "power", "notifications", "preferences",
+        ):
+            self.assertIn(key, self.nav.rows)
+        # Legacy aliases resolve cleanly to canonical pages and subtabs.
         self.assertEqual(resolve_route("system"), ("monitor", None))
+        self.assertEqual(resolve_route("config"), ("configs", None))
         self.assertEqual(resolve_route("hardware"), ("storage", None))
         self.assertEqual(resolve_route("language"), ("preferences", "language"))
+        self.assertEqual(resolve_route("perf"), ("performance", None))
+        self.assertEqual(resolve_route("game"), ("gaming", None))
+        self.assertEqual(resolve_route("vm"), ("virtualization", "kvm"))
         for alias in PAGE_ALIASES:
             target, _sub = resolve_route(alias)
             self.assertIn(target, self.nav.rows)

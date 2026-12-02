@@ -6,11 +6,22 @@ if ! python3 -B "$base/shell/session_identity.py"; then
     printf '%s\n' '桌面组件仅在 niri-session 正式会话中启动。' >&2
     exit 0
 fi
-python3 -B "$base/shell/language_settings.py" sync-session
-python3 -B "$base/shell/ui_assets.py"
+python3 -B "$base/shell/language_settings.py" sync-session || true
+python3 -B "$base/shell/ui_assets.py" || true
 python3 -B "$base/shell/session_cleanup.py" ensure || true
-systemctl --user import-environment NIRI_SOCKET WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME XMODIFIERS QT_IM_MODULE
-dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME XMODIFIERS QT_IM_MODULE XDG_MENU_PREFIX=
-systemctl --user unset-environment XDG_MENU_PREFIX
+# 若 gcr-ssh-agent 套接字就绪且尚未设置 SSH_AUTH_SOCK，则注入当前会话环境。
+if [[ -z "${SSH_AUTH_SOCK:-}" && -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/gcr/ssh" ]]; then
+    export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR}/gcr/ssh"
+fi
+import_vars=(NIRI_SOCKET WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_ID QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME XMODIFIERS QT_IM_MODULES ELECTRON_OZONE_PLATFORM_HINT)
+dbus_vars=(WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_ID QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME XMODIFIERS QT_IM_MODULES ELECTRON_OZONE_PLATFORM_HINT)
+if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
+    import_vars+=(SSH_AUTH_SOCK)
+    dbus_vars+=(SSH_AUTH_SOCK)
+fi
+systemctl --user import-environment "${import_vars[@]}"
+dbus-update-activation-environment "${dbus_vars[@]}" QT_IM_MODULE= GTK_IM_MODULE= XDG_MENU_PREFIX=
+systemctl --user unset-environment XDG_MENU_PREFIX QT_IM_MODULE GTK_IM_MODULE
 mkdir -p "$HOME/Pictures/Screenshots"
+python3 -B "$base/shell/night_light.py" restore >/dev/null 2>&1 || true
 systemctl --user start selandia-niri.target

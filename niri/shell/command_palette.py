@@ -1,4 +1,4 @@
-"""Ctrl+K Global Command & Setting Palette overlay for Control Center 2.0."""
+"""Ctrl+K global search overlay for pages, settings, and quick actions."""
 from __future__ import annotations
 
 import gi
@@ -8,11 +8,11 @@ from gi.repository import Gdk, GLib, Gtk
 
 from control_widgets import icon, pack, status_badge, style
 from i18n import tr
-from navigation_catalog import GROUP_LABELS, PAGES, SETTING_INDEX
+from navigation_catalog import GROUP_LABELS, PAGES, QUICK_ACTIONS, SETTING_INDEX
 
 
 class CommandPalette(Gtk.EventBox):
-    """Floating MD3 search overlay indexing every page, setting, and quick action."""
+    """Floating search overlay indexing pages, settings, and quick actions."""
 
     def __init__(self, panel):
         super().__init__()
@@ -26,17 +26,20 @@ class CommandPalette(Gtk.EventBox):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         outer.set_halign(Gtk.Align.CENTER)
         outer.set_valign(Gtk.Align.START)
-        outer.set_margin_top(76)
+        outer.set_margin_top(68)
         self.add(outer)
 
         card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "command-palette-box")
-        card.set_size_request(560, -1)
+        card.set_size_request(600, -1)
         self._card = card
         outer.pack_start(card, False, False, 0)
 
         top = pack(card, Gtk.Box(spacing=8))
         self.entry = pack(top, Gtk.SearchEntry(), True)
-        self.entry.set_placeholder_text(tr("Jump to any setting, page or action… (Ctrl+K)", "搜索任意设置项、页面或快捷动作…（Ctrl+K）"))
+        self.entry.set_placeholder_text(
+            tr("Search 25 pages, settings, or quick actions… (Ctrl+K)",
+               "搜索 25 个页面、设置项或快捷操作…（Ctrl+K）")
+        )
         self.entry.connect("search-changed", self._filter)
         self.entry.connect("activate", self._activate_selected)
         self.entry.connect("key-press-event", self._on_entry_key)
@@ -48,8 +51,8 @@ class CommandPalette(Gtk.EventBox):
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_shadow_type(Gtk.ShadowType.NONE)
-        scroll.set_min_content_height(120)
-        scroll.set_max_content_height(420)
+        scroll.set_min_content_height(140)
+        scroll.set_max_content_height(460)
         self.scroll = scroll
         self.list = Gtk.ListBox()
         self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -58,8 +61,11 @@ class CommandPalette(Gtk.EventBox):
         scroll.add(self.list)
         pack(card, scroll, True)
 
-        self.hint = pack(card, Gtk.Label(label=tr("↑↓ / Ctrl+N/P Navigate · PageUp/Down Jump · Enter Open · Esc Close",
-                                                  "↑↓ / Ctrl+N/P 选择 · PageUp/Down 翻页 · Enter 直达 · Esc 关闭"), xalign=0))
+        self.hint = pack(card, Gtk.Label(
+            label=tr("↑↓ / Ctrl+N/P Navigate · PageUp/Down Jump · Enter Open/Run · Esc Close",
+                     "↑↓ / Ctrl+N/P 选择 · PageUp/Down 翻页 · Enter 打开或执行 · Esc 关闭"),
+            xalign=0,
+        ))
         style(self.hint, "hint")
 
         self._items = self._build_catalog()
@@ -70,6 +76,17 @@ class CommandPalette(Gtk.EventBox):
         items = []
         page_titles = {k: tr(en, zh) for k, en, zh, *_ in PAGES}
         page_icons = {k: glyph for k, _en, _zh, glyph, *_ in PAGES}
+        for action_id, en, zh, glyph, keywords in QUICK_ACTIONS:
+            items.append({
+                "kind": "action",
+                "action_id": action_id,
+                "title": tr(en, zh),
+                "badge": tr("Action", "快捷动作"),
+                "icon": glyph,
+                "page": None,
+                "subtab": None,
+                "search": " ".join((action_id, en, zh, keywords)).casefold(),
+            })
         for key, en, zh, glyph, group, keywords in PAGES:
             g_en, g_zh = GROUP_LABELS.get(group, (group, group))
             items.append({
@@ -107,7 +124,8 @@ class CommandPalette(Gtk.EventBox):
             box.set_margin_end(6)
             pack(box, icon(item["icon"], 16))
             pack(box, Gtk.Label(label=item["title"], xalign=0), True)
-            pack(box, status_badge(item["badge"], "info" if item["kind"] == "page" else ""))
+            badge_kind = "ok" if item["kind"] == "action" else ("info" if item["kind"] == "page" else "")
+            pack(box, status_badge(item["badge"], badge_kind))
             row.add(box)
             self.list.add(row)
             self._rows.append(row)
@@ -117,7 +135,7 @@ class CommandPalette(Gtk.EventBox):
     def _matches(self, row: Gtk.ListBoxRow) -> bool:
         terms = self.entry.get_text().strip().casefold().split()
         if not terms:
-            return row._item["kind"] == "page"
+            return row._item["kind"] in ("page", "action")
         hay = row._item["search"]
         return all(t in hay for t in terms)
 
@@ -194,6 +212,10 @@ class CommandPalette(Gtk.EventBox):
 
     def _jump(self, item: dict):
         self.close()
+        if item["kind"] == "action":
+            if hasattr(self.panel, "execute_palette_action"):
+                self.panel.execute_palette_action(item["action_id"])
+            return
         self.panel.select_control_tab(item["page"], subtab=item.get("subtab"))
 
     def open(self):

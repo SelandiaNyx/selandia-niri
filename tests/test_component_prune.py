@@ -42,13 +42,13 @@ class PruneTests(unittest.TestCase):
 
     def test_manifest_has_required_aur_and_retains_daily_dmenu_lock_notifications(self):
         lines=(ROOT/'packages.txt').read_text().splitlines()
-        self.assertFalse({'waybar','kitty'} & set(lines))
-        self.assertTrue({'fuzzel','swaync','swaybg','swayidle','swaylock'} <= set(lines))
+        self.assertFalse({'waybar','kitty','fuzzel'} & set(lines))
+        self.assertTrue({'swaync','swaybg','swayidle','swaylock'} <= set(lines))
         for name in ('eww','anyrun'):
             self.assertTrue(any(line.startswith('# required aur '+name+' ') for line in lines))
-        for directory in ('waybar','kitty'):
+        for directory in ('waybar','kitty','fuzzel'):
             self.assertFalse(any((ROOT/'niri'/directory).rglob('*')))
-        for name in ('waybar.css','waybar.jsonc','kitty.conf'):
+        for name in ('waybar.css','waybar.jsonc','kitty.conf','fuzzel.ini'):
             self.assertFalse((ROOT/'niri/theme'/name).exists())
 
     def test_deletion_publish_rollback_preserves_bytes_and_permissions(self):

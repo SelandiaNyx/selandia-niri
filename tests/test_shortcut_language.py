@@ -54,6 +54,9 @@ class ShortcutLanguageTests(unittest.TestCase):
         number = self.by_key["Super+1"]["description"]
         self.assertIn("workspace 1", number[0])
         self.assertIn("工作区 1", number[1])
+        tenth = self.by_key["Super+0"]["description"]
+        self.assertIn("workspace 10", tenth[0])
+        self.assertIn("工作区 10", tenth[1])
         previous = self.by_key["Super+PageUp"]["description"]
         self.assertIn("previous workspace", previous[0])
         self.assertIn("上一个工作区", previous[1])
@@ -62,10 +65,17 @@ class ShortcutLanguageTests(unittest.TestCase):
         follows = self.by_key["Super+Shift+1"]["description"]
         self.assertIn("window follows", follows[0])
         self.assertIn("窗口跟随", follows[1])
-        # The focus=false variant is configurable rather than bound by default.
-        stays = shortcuts.describe('move-window-to-workspace "1" focus=false;', "")
-        self.assertIn("focus stays", stays[0])
-        self.assertIn("焦点留在原处", stays[1])
+        alt_stays = self.by_key["Super+Alt+1"]["description"]
+        self.assertIn("workspace 1", alt_stays[0])
+        self.assertIn("focus stays", alt_stays[0])
+        self.assertIn("工作区 1", alt_stays[1])
+        self.assertIn("焦点留在原处", alt_stays[1])
+        # Both unquoted numeric indices and quoted named workspaces must survive.
+        for body in ('move-window-to-workspace "1" focus=false;', 'move-window-to-workspace focus=false 1;'):
+            stays = shortcuts.describe(body, "")
+            self.assertIn("workspace 1", stays[0])
+            self.assertIn("focus stays", stays[0])
+            self.assertIn("焦点留在原处", stays[1])
 
     def test_screenshot_save_mode_is_not_lost(self):
         clipboard = self.by_key["Print"]["description"]

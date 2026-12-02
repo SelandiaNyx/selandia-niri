@@ -1,0 +1,35 @@
+// Selandia Niri · Scrollable-Tiling Layout & Borders
+// Focus-ring & tab-indicator colors are owned by generated theme/theme.kdl;
+// gaps / column-width / center rules are overridden by conf/desktop-settings.kdl.
+layout {
+    // 16px divides cleanly at 1.0/1.25/1.5/2.0 fractional scales (avoids niri#1402 14->14.4px float overflow on two 0.5 columns).
+    gaps 16
+    center-focused-column "on-overflow"
+    always-center-single-column
+    background-color "transparent"
+    default-column-width { proportion 0.5; }
+    preset-column-widths {
+        proportion 0.25
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+        proportion 0.75
+        proportion 1.0
+    }
+    focus-ring {
+        width 3
+    }
+    border { off; }
+    shadow {
+        on
+        softness 40
+        spread 3
+        offset x=0 y=12
+        color "#00000072"
+    }
+    tab-indicator {
+        position "top"
+        gaps-between-tabs 6
+        corner-radius 4
+    }
+}

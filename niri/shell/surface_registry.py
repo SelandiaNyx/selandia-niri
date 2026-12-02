@@ -12,10 +12,10 @@ DRAWER_SIDES = {"ai": "left", "calendar": "right"}
 # header text in Panel; these entries cover the secondary surfaces.
 SURFACE_COPY = {
     "calendar": ("Calendar", "日历", "Date, lunar calendar & quick copy", "公历、农历与快速复制"),
-    "shortcuts": ("Keyboard Atlas", "快捷键总览",
-                  "Find any Niri binding instantly",
-                  "快速检索任意 Niri 快捷键"),
-    "ai": ("Gemini Assistant", "AI 助手侧栏",
+    "shortcuts": ("Keyboard Shortcuts", "快捷键列表",
+                  "Search all active Niri keybindings",
+                  "搜索当前生效的 Niri 快捷键"),
+    "ai": ("AI Assistant", "AI 助手",
            "Streaming chat & local models",
            "流式对话与本地模型"),
 }

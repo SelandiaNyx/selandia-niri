@@ -24,6 +24,7 @@ sys.path.insert(0, str(BASE / 'shell'))
 def fixture(kind):
     import gi
     gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
     from gi.repository import Gtk, Gdk, GLib
     app = Gtk.Application(application_id='org.selandia.PopupFixture.' + kind)
     def activate(application):
@@ -70,6 +71,8 @@ def main():
     import panel_probe
     import session_probe
     from panel_probe import PanelInteractionTests, Gtk, Gdk, pump_until
+    import gi
+    gi.require_version('GdkPixbuf', '2.0')
     from gi.repository import GdkPixbuf, GLib
     assert session_probe.resize_host_window(int(sys.argv[1]), 1600,
         os.environ['SELANDIA_PROBE_HOST_SOCKET'], height=1000)

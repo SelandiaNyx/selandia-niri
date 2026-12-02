@@ -4,7 +4,7 @@
 
 ## 安装到另一台电脑
 
-请分享 `./control.sh export` 生成的 `dist/selandia-niri-*.tar.gz`，不要直接打包整份工作目录。导出只读取源配置，不改变当前桌面；会清除三个屏幕配置文件中的本机参数、`conf/local.kdl`、生成的输入／窗口与语言覆盖，以及空闲计时器，并重新生成默认主题。不打包 Git 历史、调试截图、运行日志、AI 账号、用户状态、已下载壁纸或旧备份。自行写入其他源文件的个人命令，仍应在分享前检查。
+请分享 `./control.sh export` 生成的 `dist/selandia-niri-*.tar.gz`，不要直接打包整份工作目录。导出只读取源配置，不改变当前桌面；会清除本机屏幕配置（`conf/display-settings.kdl`、`monitor.kdl`）、`conf/local.kdl`、生成的输入／窗口与语言覆盖，以及空闲计时器，并重新生成默认主题。不打包 Git 历史、调试截图、运行日志、AI 账号、用户状态、已下载壁纸或旧备份。自行写入其他源文件的个人命令，仍应在分享前检查。
 
 收件人在一个准备长期保留的目录解压，以自己的普通用户运行：
 
@@ -20,12 +20,14 @@
 | --- | --- |
 | Niri 配置入口 | `~/.config/niri/config.kdl` |
 | 实际配置及脚本 | 解压目录中的 `niri/`；`~/.config/niri` 是指向它的软链接 |
-| 桌面用户服务 | `~/.config/systemd/user/selandia-niri*`、`selandia-lock*` |
+| Niri 渲染守护 drop-in | `~/.config/systemd/user/niri.service.d/10-gpu-render-guard.conf` |
+| 桌面用户服务 | `~/.config/systemd/user/selandia-niri.target`、`selandia-niri@.service`、`selandia-lock@.service` |
+| 壁纸音频顺序 drop-in | `~/.config/systemd/user/selandia-niri@wallpaper.service.d/10-audio-order.conf` |
 | Portal 选择 | `~/.config/xdg-desktop-portal/niri-portals.conf` |
 | 偏好、部署清单、回滚备份 | `~/.local/state/selandia-niri/` |
 | 壁纸预览缓存 | `~/.cache/selandia-niri/wallpapers/` |
 
-支持 `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`。主题设置会同步受管理的 GTK／Qt 应用外观，并在状态目录记录原设置用于卸载恢复。请保留解压目录及路径；它不是安装后可以删除的临时文件夹。
+共托管 **7** 处配置与服务路径，支持 `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`。主题设置会统一同步受管理的跨生态应用外观（`Alacritty`、`Fish`、`Bash`、`btop`、`cava`、`Fcitx5+Rime`、`GTK 3/4`、`Qt 6/KDE`、`mpv`），并在状态目录记录原设置用于卸载恢复。默认输入法包含 `fcitx5-rime`。请保留解压目录及路径；它不是安装后可以删除的临时文件夹。
 
 ```bash
 ./control.sh update                 # 完整更新 Arch 软件包并应用本地配置
@@ -99,7 +101,7 @@ makepkg --noextract --holdver --install
 
 原库未挂载或播放器退出时使用已缓存的静态图；缓存也不存在时使用内置壁纸。当前一项选择用于全部活动屏幕；单屏不同壁纸、自动轮换、场景属性编辑尚未提供。壁纸服务沿用 `selandia-niri@wallpaper.service`，随 Niri 会话结束。
 
-在外观页勾选“主题配色跟随当前壁纸”并应用，随后更换壁纸会更新状态栏、控制中心、AI 侧栏、启动器、通知、锁屏与 Alacritty 的配色。取色来自图片或项目预览图，视频使用预览或首帧；不逐帧追踪动画。保留深浅模式和字体，按明暗模式生成可读文本颜色。取消勾选后恢复手动主题。GTK／Qt 应用继续同步明暗模式，第三方应用的自定义主题不保证接受壁纸强调色。
+在外观页勾选“主题配色跟随当前壁纸”并应用，随后更换壁纸会更新状态栏、控制中心、AI 侧栏、启动器、通知、锁屏以及同步的跨生态应用（Alacritty、Fish、Bash、btop、cava、Fcitx5+Rime、GTK 3/4、Qt 6/KDE、mpv）配色。取色来自图片或项目预览图，视频使用预览或首帧；不逐帧追踪动画。保留深浅模式和字体，按明暗模式生成可读文本颜色。取消勾选后恢复手动主题。第三方应用若设置了独立主题，不保证接受壁纸强调色。
 
 命令行同样可用：
 
@@ -112,9 +114,9 @@ python3 -B niri/shell/wallpaper.py set '/路径/项目' --assets '/路径/wallpa
 
 技术依据：[XDG 目录规范](https://specifications.freedesktop.org/basedir/latest/)、[pacman 手册](https://man.archlinux.org/man/pacman.8.en)、[Wallpaper Engine 官方 Linux 说明](https://help.wallpaperengine.io/zh/functionality/linuxmacos.html)、[mpvpaper](https://github.com/GhostNaN/mpvpaper)、[Linux Wallpaper Engine](https://github.com/Almamu/linux-wallpaperengine)。
 
-## 分段玻璃主题与 AI 聊天
+## 外观主题与 AI 聊天
 
-“设置 → 外观”提供九套深浅配色：冰川、暮紫、石墨、极光、深海、蔷薇、琥珀、林间、珍珠。取消“主题配色跟随当前壁纸”后可切换预设；默认 78% 不透明度即可显示通透玻璃质感（可在 20%–100% 间调节）。顶栏每个组件是独立胶囊。面板与启动器使用 Niri 原生模糊；Eww 三个有界图层保持胶囊外透明，以统一生成的 CSS 高光与渐变呈现玻璃材质。所有覆盖仍由外观生成器产生。
+“控制中心 → 外观与主题”提供 **18 套深浅配色**（4 套初音主题/皮肤 + 14 套精选调色板）。取消“主题配色跟随当前壁纸”后可切换预设；默认不透明度为 95%（可在 20%–100% 间调节）。顶栏由 Eww 三个有界图层构成，时钟集成在顶部居中可扩展状态岛内（点击打开日历）。外观生成器同时统一同步控制中心、Eww、Anyrun、SwayNC、SwayLock 与跨生态应用主题（`Alacritty`、`Fish`、`Bash`、`btop`、`cava`、`Fcitx5+Rime`、`GTK 3/4`、`Qt 6/KDE`、`mpv`）。
 
 Super+A 打开聊天。顶部可切换本地 Ollama、中转站、Google Gemini、DeepSeek、OpenAI API，并可新增配置；⚙ 中填写名称、provider、base URL、模型及密钥**环境变量名**后保存。模型支持手填与查询。新对话保留旧历史，删除仅移除当前对话；旧对话保留原连接快照。配置和对话在 `${XDG_STATE_HOME:-~/.local/state}/selandia-niri/ai-workspace.json`，0600 权限，分享包不包含它，也不会导入原机器的聊天记录。
 
@@ -124,7 +126,7 @@ Super+A 打开聊天。顶部可切换本地 Ollama、中转站、Google Gemini�
 
 “设置 → 壁纸”提供音量与静音，默认开启、50% 音量，点**保存声音**实时应用到壁纸音频流，不重播画面。静音与音量独立更新，不覆盖用户在其他混音器里修改的另一项。仅音频服务出现／消失、需要改变播放器启动参数时重启该壁纸；检测超时／不可用时继续静音画面并停用可能等待的音频处理。服务恢复后再保存声音即可。它不会调节系统主音量或其他应用。没有音轨的壁纸不会产生声音。Web 音量通过所属 CEF 音频流管理；脚本或素材依赖不被 Linux 后端支持的项目仍可能无法完整运行。
 
-壁纸页默认大图网格，可切换缩略图列表，选择／搜索保持一致，仍需点击应用才更换壁纸。“声音”页顶部直接调节应用播放与录音流，无需外部混音器；“高级混音器”保留更复杂的路由入口。流退出后自动移除，无支持的读数显示不可用。
+壁纸页默认大图网格，可切换缩略图列表，选择／搜索保持一致，仍需点击应用才更换壁纸。“声音与音频”页直接内嵌应用播放与录音流滑块、设备/端口/声卡配置、PipeWire 低延迟量子/采样率及 EasyEffects DSP 控制，不再需要外部 `pavucontrol` 混音器。流退出后自动移除，无支持的读数显示不可用。
 
 控制中心按显示器逻辑尺寸放大，最大 1600×1120，窄屏使用上下导航。系统页新增 CPU／内存／分区／GPU 驱动及前八个进程详情。首次速率采样和缺失读数不显示虚构的 0；远程挂载容量不查询。本机 Intel 显卡无需安装 NVIDIA 指标软件。
 
@@ -152,10 +154,8 @@ Super+A 打开聊天。顶部可切换本地 Ollama、中转站、Google Gemini�
 
 静态淡入淡出的必需依赖 `python-cairo` 已列入 packages.txt；安装流程会安装此依赖。安装后从控制中心的壁纸页创建并保存具名播放集；轮播默认关闭。播放集、筛选项（全部／Everyone／PG13／Mature／未分级）、秒级定时和显示模式是本机偏好，不随分享包导出；分级本身读取 Wallpaper Engine 项目 `project.json` 中的作者元数据，没有项目元数据的本地独立图片／视频默认 Everyone，不联网识别画面。旧扁平配置自动迁移，详细能力与不支持的模式/过渡见 [壁纸播放集指南](../docs/WALLPAPERS.md)。新后端代码需要一次受 systemd 管理的壁纸组件重启，之后手动切换通过常驻事务交接，不重启 Niri。
 
-## 首选 Rust 组件
+## 首选 Rust 组件与已移除的旧依赖
 
-官方包 `alacritty`、`rust`、`gtk4-layer-shell` 随必需依赖安装。必需 AUR 为 `eww`、`anyrun`（含 anyrun-provider）。交互安装需要用户在当前终端输入 sudo 密码；非交互安装打印完整命令并停止部署。Fuzzel 保留用于 dmenu。详见 [组件清单](../docs/RUST_COMPONENTS.md)。
+官方包 `alacritty`、`rust`、`gtk-layer-shell`、`fcitx5-rime` 等随必需依赖安装。必需 AUR 为 `eww`、`anyrun`（含 `anyrun-provider`，运行 `paru -S --needed eww anyrun` 或 `yay -S --needed eww anyrun`）。交互安装需要用户在当前终端输入 sudo 密码；非交互安装打印完整命令并停止部署，不能把空白顶栏作为成功。
 
-## 已替代组件清理后的依赖
-
-Eww 与 Anyrun 是必需 AUR 依赖（`paru -S --needed eww anyrun` 或 `yay -S --needed eww anyrun`，安装提示时需用户输入 sudo 密码）；Alacritty 是必需官方仓库依赖。Anyrun 必须同时提供 `anyrun-provider`。缺少必需 AUR 时停止部署，不能把空白顶栏作为成功。Waybar 与 Kitty 不再声明、安装或导出。Fuzzel 仍必需，用于剪贴板和确认菜单，应用启动统一走 Anyrun。通知/壁纸/空闲/锁屏保留的理由见 [组件清单](../docs/RUST_COMPONENTS.md)，离线包与源码恢复见 [恢复方法](../docs/EMERGENCY_COMPONENTS.md)。
+`Waybar`、`Kitty`、`Fuzzel`、`pavucontrol`、`blueman`、`network-manager-applet`、`polkit-kde-agent` 均已移除，不再声明、安装或导出。应用启动统一由 Anyrun 负责；剪贴板历史、电源菜单、Polkit 鉴权及音视频/网络/蓝牙管理均由控制中心与原生 GTK3 浮层提供。通知/壁纸/空闲/锁屏保留的理由见 [组件清单](../docs/RUST_COMPONENTS.md)，离线包与源码恢复见 [恢复方法](../docs/EMERGENCY_COMPONENTS.md)。

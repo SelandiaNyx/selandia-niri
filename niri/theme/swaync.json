@@ -7,23 +7,22 @@
   "control-center-margin-bottom": 16,
   "notification-window-width": 420,
   "timeout": 6,
-  "timeout-low": 3,
+  "timeout-low": 4,
   "timeout-critical": 0,
   "fit-to-screen": true,
   "widgets": [
     "title",
     "dnd",
-    "mpris",
     "notifications"
   ],
   "widget-config": {
     "title": {
-      "text": "通知",
+      "text": "Notifications",
       "clear-all-button": true,
-      "button-text": "清空"
+      "button-text": "Clear"
     },
     "dnd": {
-      "text": "勿扰"
+      "text": "Do not disturb"
     },
     "mpris": {},
     "notifications": {
@@ -32,7 +31,7 @@
   },
   "ignore-gtk-theme": true,
   "layer-shell-cover-screen": false,
-  "text-empty": "暂无通知",
+  "text-empty": "All caught up",
   "control-center-exclusive-zone": true,
   "control-center-margin-left": 16
 }

@@ -109,15 +109,22 @@ def write_policy(enabled, *, path=CONFIG):
     return str(backup) if backup else None
 
 
-def apply_auto_enable(enabled):
+def apply_auto_enable(enabled, *, path=CONFIG):
     if type(enabled) is not bool:
         raise ValueError("AutoEnable must be a boolean")
-    result = subprocess.run(["pkexec", "/usr/bin/python3", "-I", str(Path(__file__).resolve()),
-                             "admin", "on" if enabled else "off"],
-                            capture_output=True, text=True, timeout=120)
-    if result.returncode:
-        raise RuntimeError((result.stderr or result.stdout).strip() or "BlueZ policy update cancelled")
-    return read_state()
+    target = Path(path)
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError("Refusing non-regular BlueZ configuration")
+    previous = target.read_text(encoding="utf-8") if target.exists() else ""
+    rendered = render_policy(previous, enabled)
+    if rendered == previous:
+        return read_state(path=target)
+    shell_dir = str(Path(__file__).resolve().parent)
+    if shell_dir not in sys.path:
+        sys.path.insert(0, shell_dir)
+    import polkit_helper
+    polkit_helper.write_system_config(str(target), rendered)
+    return read_state(path=target)
 
 
 def main():
@@ -125,11 +132,6 @@ def main():
     if args == ["status"]:
         import json
         print(json.dumps(read_state()))
-    elif len(args) == 2 and args[0] == "admin" and args[1] in ("on", "off"):
-        if os.geteuid() != 0:
-            raise PermissionError("Administrator authentication required")
-        backup = write_policy(args[1] == "on")
-        print(backup or "unchanged")
     elif len(args) == 2 and args[0] == "apply" and args[1] in ("on", "off"):
         print(apply_auto_enable(args[1] == "on"))
     else:

@@ -1,0 +1,15 @@
+// Selandia Niri · Session Environment
+// 统一 Wayland 原生协议与 Fcitx 5 text-input-v3，不手动覆盖 DISPLAY（Niri 自动托管 xwayland-satellite）。
+environment {
+    QT_QPA_PLATFORM "wayland;xcb"
+    QT_QPA_PLATFORMTHEME "qt6ct"
+    XDG_MENU_PREFIX null
+    XMODIFIERS "@im=fcitx"
+    // Qt 6.7+ 优先走 Wayland 原生 text-input-v3，回退至 fcitx（Arch Wiki: Fcitx5#Wayland）。
+    QT_IM_MODULE null
+    QT_IM_MODULES "wayland;fcitx;ibus"
+    // GTK 走 Wayland 原生输入法协议；个别旧 X11 应用按需单独指定 GTK_IM_MODULE。
+    GTK_IM_MODULE null
+    // Electron 应用自动选择原生 Wayland Ozone 后端（无 Wayland 时回退 X11）。
+    ELECTRON_OZONE_PLATFORM_HINT "auto"
+}

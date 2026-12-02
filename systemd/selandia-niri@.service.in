@@ -1,5 +1,6 @@
 [Unit]
 Description=Selandia's Niri component (%i)
+Requisite=graphical-session.target
 PartOf=selandia-niri.target graphical-session.target
 After=graphical-session.target
 StartLimitIntervalSec=30

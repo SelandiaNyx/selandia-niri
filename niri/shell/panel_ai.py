@@ -286,9 +286,9 @@ class AiPage:
         self.ai_commit(ai_store.new_chat)
 
     def update_provider_status(self):
-        provider = tr_legacy("LOCAL · 本地") if self.settings.get("provider") == "ollama" else tr_legacy("API · 接口")
-        model = self.settings.get("model") or tr_legacy("Choose a model in settings · 请在设置中选择模型")
-        self.provider_status.set_text(f"●  {provider}  /  {model}")
+        provider = tr("LOCAL", "本地模型") if self.settings.get("provider") == "ollama" else tr("API", "兼容接口")
+        model = self.settings.get("model") or tr("Choose a model in settings", "请在设置中选择模型")
+        self.provider_status.set_text(f"●  {provider} // {model}")
 
     def find_models(self):
         if self.ai_busy or self.ai_saving:
@@ -328,7 +328,8 @@ class AiPage:
         return False
 
     def _copy_snippet(self, snippet: str):
-        self.work(lambda: subprocess.run(["wl-copy"], input=snippet, capture_output=True,
+        self.work(lambda: subprocess.run(["wl-copy"], input=snippet,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          text=True, check=True, timeout=5),
                   lambda _: self.feedback(tr("Code copied", "代码已复制")), commit=True)
 
@@ -478,6 +479,7 @@ class AiPage:
         if self.last_reply:
             # wl-copy retains clipboard ownership after the sidebar closes.
             response = self.last_reply
-            self.work(lambda: subprocess.run(["wl-copy"], input=response, capture_output=True,
+            self.work(lambda: subprocess.run(["wl-copy"], input=response,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                               text=True, check=True, timeout=5),
                       lambda _: self.feedback(tr_legacy("Copied · 已复制")), commit=True)

@@ -2,18 +2,35 @@
 # required aur anyrun | Rust launcher including anyrun-provider / Rust 启动器及 provider，必需
 # Required / 必需: bare names below are official Arch repository packages, installed by pacman.
 # Optional declarations / 可选声明: comments are excluded from the required pacman transaction.
-# SwayNC/SwayBG/SwayIdle/SwayLock and Fuzzel dmenu remain required daily; see docs/EMERGENCY_COMPONENTS.md / 尚未迁移的日常部件见清单。
+# Replaced by Niri / native Control Center (no longer required): fuzzel, polkit-kde-agent, blueman, network-manager-applet, pavucontrol.
 alacritty
 rust
-# optional repo power-profiles-daemon | hardware power profiles / 硬件电源模式
+# optional repo power-profiles-daemon | hardware CPU EPP & performance profiles / 硬件性能模式
+# optional repo scx-scheds | sched_ext low-latency BPF schedulers (scx_lavd/scx_bpfland) / 新一代低延迟内核调度器
+# optional repo earlyoom | low-memory freeze guard / 内存防卡死守护
+# optional repo zram-generator | compressed ZRAM swap / 压缩内存交换
+# optional repo lm_sensors | hardware temperature & fan sensors / 主板与核心温度传感器
+# optional repo nvtop | unified GPU monitor (Intel Arc / AMD / NVIDIA) / 统一多显卡监控
+# optional repo btop | terminal resource monitor / 终端系统资源监控
+# optional repo satty | screenshot annotation editor for Niri native captures / 截图标注编辑
+# optional repo gpu-screen-recorder | VA-API/NVENC hardware screen recorder & replay / 硬件加速录屏与回放
+# optional repo tesseract | offline screen OCR engine / 离线屏幕识字引擎
+# optional repo tesseract-data-chi_sim | offline Chinese OCR pack / 离线中文屏幕识字包
+# optional repo wl-clip-persist | persist Wayland clipboard after source app closes / 关闭源应用后保留剪贴板
+# optional repo udiskie | automatic external drive mounting daemon / 外接盘自动挂载守护
+# optional repo lsp-plugins-lv2 | EasyEffects 10-band EQ & audio DSP plugins / 音频均衡器插件
+# optional repo brightnessctl | laptop built-in panel backlight (unneeded on desktops with ddcutil) / 笔记本内屏背光
+# optional repo wlsunset | Wayland hardware Kelvin night light / 硬件护眼色温夜览
 # optional repo ffmpeg | video thumbnails / 视频首帧与缩略图
 # optional aur mpvpaper | video wallpaper playback / 视频壁纸播放
+# optional aur bibata-cursor-theme-bin | default Bibata-Modern-Classic pointer theme / 默认鼠标指针主题
 # optional-experimental aur linux-wallpaperengine-git | Wallpaper Engine scene/Web backend; original assets required / 场景与网页后端，需要正版资源
+# hardware-optional repo intel-media-driver | Intel iHD VA-API hardware video acceleration / Intel 核显与锐炫硬件视频编解码
+# hardware-optional repo libva-mesa-driver | AMD/Mesa VA-API hardware video acceleration / AMD 显卡硬件视频编解码
 # hardware-optional repo nvidia-utils | nvidia-smi metrics, NVIDIA GPUs only; unnecessary on Intel/AMD / 仅 NVIDIA 显卡指标，Intel/AMD 不需要
 # AI providers are configured separately / AI 服务单独配置，不自动安装模型或 Codex。
 niri
 xwayland-satellite
-fuzzel
 swaync
 swaybg
 swayidle
@@ -21,37 +38,34 @@ swaylock
 wl-clipboard
 cliphist
 libnotify
-brightnessctl
 ddcutil
 playerctl
 wireplumber
 pipewire
 pipewire-pulse
-libpulse
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
-polkit-kde-agent
+polkit
 gnome-keyring
-network-manager-applet
+gcr-4
+udisks2
 networkmanager
-blueman
-pavucontrol
+bluez
+bluez-utils
 fcitx5
 fcitx5-gtk
 fcitx5-qt
+fcitx5-rime
 xdg-utils
 xdg-user-dirs
 python
-dbus
 python-gobject
 python-cairo
 gtk3
-gtk4-layer-shell
 gtk-layer-shell
-gsettings-desktop-schemas
 breeze
-breeze-gtk
 qt6ct
-librsvg
+noto-fonts
 noto-fonts-cjk
+noto-fonts-emoji
 ttf-jetbrains-mono-nerd

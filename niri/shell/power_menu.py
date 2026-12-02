@@ -15,6 +15,7 @@ power`` performs it, so locking and suspending still run through
 from __future__ import annotations
 
 from pathlib import Path
+import platform
 import sys
 
 import gi
@@ -23,12 +24,14 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gdk, Gio, Gtk, GtkLayerShell, Pango
 
+import domain_art
+from drafting_widgets import PlateWidget
 import sleep_guard
 from control_widgets import icon, pack, prepare_icon_theme, style
 from i18n import tr
 
 BASE = Path(__file__).resolve().parent.parent
-MENU_WIDTH = 324
+MENU_WIDTH = 520
 
 # identifier, symbolic icon, english label, chinese label, confirmation question.
 # The question is None for actions that destroy nothing.
@@ -119,10 +122,6 @@ class PowerMenu(Gtk.ApplicationWindow):
         surface = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0), "glass-surface")
         self.add(surface)
         header = pack(surface, style(Gtk.Box(spacing=10), "panel-header"))
-        header_badge = style(Gtk.Box(), "power-header-icon")
-        header_badge.set_valign(Gtk.Align.CENTER)
-        pack(header_badge, icon("system-shutdown-symbolic", 16))
-        pack(header, header_badge)
         pack(header, style(Gtk.Label(label=tr("Power", "电源"), xalign=0), "control-heading"), True)
         close = style(Gtk.Button(label="×"), "close-button")
         close.set_valign(Gtk.Align.CENTER)
@@ -130,17 +129,23 @@ class PowerMenu(Gtk.ApplicationWindow):
         close.set_tooltip_text(tr("Close · Esc", "关闭 · Esc"))
         close.connect("clicked", lambda _: self.cancel())
         pack(header, close)
-        content = pack(surface, style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10),
+        content = pack(surface, style(Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=13),
                                       "panel-content"))
+
+        # Left column: artwork card and host session caption
+        plate = PlateWidget(width=184, height=238)
+        plate.get_style_context().add_class("power-plate-pane")
+        plate.set_image(domain_art.surface("power"), platform.node(), tr("Session", "会话"))
+        pack(content, plate)
+
+        # Right column: five power action tiles & inline confirmation
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(
             Gtk.StackTransitionType.NONE if reduced_motion else Gtk.StackTransitionType.CROSSFADE
         )
         self.stack.set_transition_duration(0 if reduced_motion else 140)
-        # Keep the menu width stable, but let the window shrink to the shorter
-        # confirmation instead of holding the action list's empty space.
         self.stack.set_vhomogeneous(False)
-        pack(content, self.stack)
+        pack(content, self.stack, True)
         self.action_buttons = {}
         actions = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "power-actions")
         blocked_sleep = sleep_blocked() if blocked is None else bool(blocked)
@@ -151,13 +156,13 @@ class PowerMenu(Gtk.ApplicationWindow):
             style(widget, "power-action")
             if question:
                 style(widget, "danger")
-            inner = Gtk.Box(spacing=12)
+            inner = Gtk.Box(spacing=13)
             badge = style(Gtk.Box(), "power-icon")
             badge.set_valign(Gtk.Align.CENTER)
-            pack(badge, icon(glyph, 16))
+            pack(badge, icon(glyph, 24))
             pack(inner, badge)
             pack(inner, Gtk.Label(label=tr(english, chinese), xalign=0), True)
-            key_hint = style(Gtk.Label(label=str(index)), "hint")
+            key_hint = style(Gtk.Label(label=f"{index}"), "power-key-hint")
             key_hint.set_valign(Gtk.Align.CENTER)
             pack(inner, key_hint)
             widget.add(inner)

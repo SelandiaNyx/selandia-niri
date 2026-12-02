@@ -1,4 +1,4 @@
-"""Native Niri Displays 2.0: drag-arrange canvas, scale presets, DDC & eye-care night light."""
+"""Display settings page: Niri monitor arrangement, resolution/scale/VRR, night light, and DDC/CI contrast."""
 from __future__ import annotations
 
 import math
@@ -9,11 +9,12 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango
 
-from control_widgets import card_grid, grid_add, nyx_guide_banner, pack, setting_row, style, wrap_label
+from control_widgets import card_grid, grid_add, pack, setting_row, style, wrap_label
 import display_backend as backend
 from display_canvas import DisplayArrangeCanvas
 from i18n import tr, tr_legacy
 import night_light
+from omni_ui import DependencyStrip, bento_card, omni_combo, omni_slider, omni_switch
 
 
 class DisplaySettings(Gtk.Box):
@@ -28,12 +29,9 @@ class DisplaySettings(Gtk.Box):
         self.timer = None
         self.guard = False
         self._nl_guard = False
+        self._dragged_positions: dict[str, tuple[int, int]] = {}
 
-        pack(self, nyx_guide_banner(
-            "displays",
-            tr("Drag monitors directly on the canvas to arrange multi-screen positions, pick quick scale steps, and configure eye-care night light.",
-               "在上方画布直接拖动显示器即可排列多屏位置；支持快捷缩放挡位、VRR 与护眼色温夜览，修改后 15 秒未确认自动安全回滚。"),
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
 
         self.notice = self.add_to(self, wrap_label(tr("Reading Niri outputs…", "正在读取屏幕…"), "hint"))
         self.keep_box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "inline-confirm")
@@ -73,7 +71,7 @@ class DisplaySettings(Gtk.Box):
             pbtn = style(Gtk.Button(label=f"{pct}%"), "small-button")
             pbtn.connect("clicked", lambda _b, v=pct: self.scale.set_value(v))
             pack(scale_presets, pbtn, True)
-        self.scale = self.spin(mode_card, tr("Scale (%)", "精确缩放 (%)"), 50, 400, 5, 100)
+        self.scale = self.spin(mode_card, tr("Scale (%)", "缩放比例 (%)"), 50, 400, 5, 100)
 
         pack(mode_card, self.text(tr("Maximum bit depth", "位深上限")))
         self.depth = pack(mode_card, self.combo())
@@ -87,6 +85,7 @@ class DisplaySettings(Gtk.Box):
                            ("flipped", tr("Mirror", "镜像")), ("flipped-90", tr("Mirror 90°", "镜像 90°")),
                            ("flipped-180", tr("Mirror 180°", "镜像 180°")), ("flipped-270", tr("Mirror 270°", "镜像 270°"))]:
             self.rotation.append(key, title)
+        self.rotation.connect("changed", self._rotation_changed)
         pos_row = pack(mode_card, Gtk.Box(spacing=10))
         self.x = self.spin(pos_row, "X", -32768, 32768, 1, 0)
         self.y = self.spin(pos_row, "Y", -32768, 32768, 1, 0)
@@ -96,36 +95,45 @@ class DisplaySettings(Gtk.Box):
         pack(mode_card, self.vrr)
         grid_add(grid, mode_card)
 
-        # Right card: Eye-Care Night Light (Kelvin + Theme warmth bridge)
+        # Right card: Night Light (Kelvin color temperature via wlsunset)
         nl_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "card")
-        pack(nl_card, wrap_label(tr("EYE-CARE NIGHT LIGHT", "护眼色温与夜览"), "section-title"))
+        pack(nl_card, wrap_label(tr("NIGHT LIGHT (COLOR TEMPERATURE)", "夜间色温（Wayland 伽马）"), "section-title"))
         self.nl_switch = Gtk.Switch()
         self.nl_switch.connect("state-set", self._on_nl_change)
-        pack(nl_card, setting_row(tr("Hardware night light", "硬件全屏暖光夜览"), self.nl_switch,
-                                  tr("Reduces blue light across all windows via Wayland gamma", "通过 Wayland 伽马色温降低全屏蓝光")))
+        pack(nl_card, setting_row(tr("Enable night light", "启用屏幕暖色温"), self.nl_switch,
+                                  tr("Adjusts display color temperature across all windows via wlsunset", "通过 wlsunset 调节全屏显示色温以减少蓝光")))
 
         krow = pack(nl_card, Gtk.Box(spacing=8))
-        pack(krow, wrap_label(tr("Color temperature", "护眼色温"), "control-label"), True)
+        pack(krow, wrap_label(tr("Color temperature", "色温"), "control-label"), True)
         self.nl_kelvin_label = pack(krow, wrap_label("4200K", "value"))
         self.nl_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 2700, 6500, 100)
         self.nl_scale.set_draw_value(False)
         self.nl_scale.connect("value-changed", self._on_nl_scale)
         pack(nl_card, self.nl_scale)
 
-        self.nl_schedule = Gtk.CheckButton(label=tr("Automatic sunset-to-sunrise schedule", "夜间自动启停（日落至日出）"))
+        self.nl_schedule = Gtk.CheckButton(label=tr("Automatic sunset-to-sunrise schedule", "按日落至日出自动启停"))
         pack(nl_card, self.nl_schedule)
         self.nl_status = pack(nl_card, wrap_label("", "hint"))
         nl_btns = pack(nl_card, Gtk.Box(spacing=8))
-        nl_apply = style(Gtk.Button(label=tr("Apply night light", "应用夜览色温")), "small-button")
+        nl_apply = style(Gtk.Button(label=tr("Apply night light", "应用色温设置")), "small-button")
         nl_apply.connect("clicked", lambda _: self._save_night_light())
         nl_theme = style(Gtk.Button(label=tr("Theme eye-care mode…", "主题护眼档位…")), "small-button")
         nl_theme.connect("clicked", lambda _: self.panel.select_control_tab("appearance"))
         pack(nl_btns, nl_apply, True)
         pack(nl_btns, nl_theme, True)
-        grid_add(grid, nl_card)
+        right_stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        pack(right_stack, nl_card)
+
+        ddc_card = bento_card(tr("DDC/CI MONITOR HARDWARE", "外接显示器 DDC/CI 控制"),
+                              tr("Adjusts external monitor hardware contrast over I2C/DDC (VCP 0x12) via ddcutil",
+                                 "通过 ddcutil 与 I2C/DDC 总线调节外接显示器硬件对比度（VCP-0x12）"),
+                              icon_name="preferences-color-symbolic", live=True, requires=("ddcutil",))
+        pack(ddc_card, omni_slider(self.panel, "displays.ddc_contrast", tr("DDC/CI hardware contrast", "DDC/CI 硬件对比度"), 0, 100, 5, unit="%")[0])
+        pack(right_stack, ddc_card)
+        grid_add(grid, right_stack)
 
         actions = pack(self, Gtk.Box(spacing=8))
-        self.apply_button = pack(actions, self.button(tr("Test & apply display (15s safety)", "测试并应用屏幕设置（15 秒确认）"), self.apply), True)
+        self.apply_button = pack(actions, self.button(tr("Test & apply display (15s safety)", "测试并应用显示设置（15 秒确认）"), self.apply), True)
         self.apply_button.get_style_context().add_class("accent-button")
         self.refresh_button = pack(actions, self.button(tr("Refresh outputs", "刷新屏幕"), self.refresh))
 
@@ -146,12 +154,12 @@ class DisplaySettings(Gtk.Box):
         self._nl_guard = False
         b = night_light.detect_backend()
         if b:
-            self.nl_status.set_text(tr(f"Wayland gamma backend ready: {b}", f"硬件色温引擎就绪：{b}"))
+            self.nl_status.set_text(tr(f"Wayland gamma backend ready: {b}", f"Wayland 伽马色温后端已就绪：{b}"))
         else:
             cmd = "pacman -S wlsunset"
             self.nl_status.set_text(
-                tr(f"Tip: install wlsunset ({cmd}) for hardware Kelvin gamma; theme-level eye care is already active in Appearance.",
-                   f"提示：安装 wlsunset（{cmd}）可启用全屏硬件色温；主题级护眼暖色已在「外观与护眼」生效。")
+                tr(f"Install wlsunset ({cmd}) to enable display Kelvin gamma; theme-level warmth is available in Appearance.",
+                   f"安装 wlsunset（{cmd}）即可启用屏幕硬件色温调节；主题级护眼暖色可在「外观」页配置。")
             )
 
     def _on_nl_scale(self, scale):
@@ -181,11 +189,30 @@ class DisplaySettings(Gtk.Box):
         self.output.set_active_id(name)
 
     def _canvas_move(self, name: str, x: int, y: int):
+        self._dragged_positions[name] = (int(x), int(y))
         if self.output.get_active_id() == name:
             self.guard = True
             self.x.set_value(x)
             self.y.set_value(y)
             self.guard = False
+
+    def _rotation_changed(self, *_):
+        if self.guard:
+            return
+        name = self.output.get_active_id()
+        transform = self.rotation.get_active_id() or "normal"
+        mode_str = self.mode.get_child().get_text().strip()
+        m = re.match(r"(\d+)\s*[xX*×]\s*(\d+)", mode_str)
+        if name and m:
+            w, h = int(m.group(1)), int(m.group(2))
+            if transform in ("90", "270", "flipped-90", "flipped-270"):
+                w, h = h, w
+            sc = max(0.5, self.scale.get_value() / 100.0)
+            for item in self.canvas.outputs:
+                if item["name"] == name:
+                    item["width"], item["height"] = round(w / sc), round(h / sc)
+                    break
+            self.canvas.queue_draw()
 
     def _pos_spin_changed(self, *_):
         if self.guard:
@@ -250,6 +277,7 @@ class DisplaySettings(Gtk.Box):
             self.guard = True
             self.output.remove_all()
             canvas_items = []
+            self._dragged_positions.clear()
             for output in state["outputs"]:
                 self.output.append(output["name"], output.get("description") or output["name"])
                 cur = output.get("current") or {}
@@ -258,6 +286,8 @@ class DisplaySettings(Gtk.Box):
                 m = re.match(r"(\d+)x(\d+)", mode_str)
                 if m:
                     w, h = int(m.group(1)), int(m.group(2))
+                if cur.get("transform") in ("90", "270", "flipped-90", "flipped-270"):
+                    w, h = h, w
                 sc = float(cur.get("scale") or 1.0)
                 canvas_items.append({
                     "name": output["name"], "x": int(cur.get("x") or 0), "y": int(cur.get("y") or 0),
@@ -352,7 +382,21 @@ class DisplaySettings(Gtk.Box):
             self.apply_button.set_sensitive(True)
             self.refresh_button.set_sensitive(True)
             self.notice.set_text(tr("Could not apply: ", "无法应用：") + str(error))
-        self.panel.work(lambda: backend.begin_apply(name, values), done, failed, commit=True)
+        batch = {name: values}
+        saved_map = self.state.get("saved", {})
+        for other_name, (ox, oy) in self._dragged_positions.items():
+            if other_name == name:
+                continue
+            other_out = next((item for item in self.state.get("outputs", []) if item["name"] == other_name), None)
+            if not other_out or not other_out.get("current"):
+                continue
+            base_vals = dict(other_out["current"])
+            if other_name in saved_map:
+                base_vals.update(saved_map[other_name])
+            base_vals["x"], base_vals["y"] = ox, oy
+            batch[other_name] = base_vals
+        apply_call = (lambda: backend.begin_apply_many(batch)) if len(batch) > 1 else (lambda: backend.begin_apply(name, values))
+        self.panel.work(apply_call, done, failed, commit=True)
 
     def wait_for_confirmation(self, token, seconds):
         self.token = token

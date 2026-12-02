@@ -161,6 +161,43 @@ time.sleep(30)
         self.assertNotIn("LD_PRELOAD", request["environment"])
         self.assertEqual(request["timeout"], 2)
 
+    def test_client_propagates_abnormal_locker_exit_for_crash_recovery(self):
+        fake_crash = self.base / "fake_crash.py"
+        fake_crash.write_text('''import os, pathlib, signal, sys, time
+pathlib.Path('/proc/self/comm').write_text('swaylock')
+fd = int(sys.argv[sys.argv.index('--ready-fd') + 1])
+os.write(fd, b'\\n')
+os.close(fd)
+# Stay alive briefly so lock_client completes READY handshake and identity verification
+# before simulating a post-ready runtime crash or normal unlock.
+time.sleep(0.15)
+mode = os.environ.get('LOCK_CRASH_MODE', 'ok')
+if mode == 'sig':
+    os.kill(os.getpid(), signal.SIGKILL)
+elif mode == 'exit1':
+    raise SystemExit(1)
+elif mode == 'exit7':
+    raise SystemExit(7)
+raise SystemExit(0)
+''')
+        display = locker.display_identity()
+        key, prefix = locker.paths(self.base, display)
+        req_path = prefix.with_suffix(".request")
+        cfg_path = self.base / "theme/swaylock.conf"
+
+        for mode, expected in (("ok", 0), ("sig", 128 + signal.SIGKILL), ("exit1", 3), ("exit7", 7)):
+            with self.subTest(mode=mode):
+                prefix.with_suffix(".json").unlink(missing_ok=True)
+                req = locker.build_request(
+                    display, (sys.executable, str(fake_crash)), cfg_path, 2,
+                    locker.capture_environment(),
+                )
+                req_path.write_text(json.dumps(req))
+                env = dict(os.environ, LOCK_CRASH_MODE=mode)
+                res = subprocess.run([sys.executable, "-B", str(locker.CLIENT), key],
+                                     capture_output=True, text=True, timeout=10, env=env)
+                self.assertEqual(res.returncode, expected)
+
 
 class LockerArgumentsTests(unittest.TestCase):
     def test_uses_generated_config_and_keeps_ready_fd(self):

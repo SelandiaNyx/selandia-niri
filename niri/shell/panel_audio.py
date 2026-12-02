@@ -104,6 +104,8 @@ class AudioPage:
         self.audio_port_devices = {}
         self.audio_port_rows = {}
         body = box(spacing=12)
+        from control_widgets import card_grid, grid_add
+        from omni_ui import bento_card, omni_combo, omni_segmented, omni_slider, omni_switch
         self.audio_status = pack(body, self.compact_label(tr_legacy("Reading audio devices… · 读取音频设备…")))
         # The connected status is normally two lines; reserve that height so the
         # cards below do not jump when the first read replaces the placeholder.
@@ -169,9 +171,42 @@ class AudioPage:
         self.audio_profile_note = pack(profiles, self.compact_label())
         pack(profiles, self.compact_label(tr_legacy("模式决定模拟、数字或蓝牙连接；Off 会关闭该声卡。\nProfiles select analog, digital or Bluetooth modes; Off disables the card.")))
         pack(body, self.compact_label(tr_legacy("选择后点击「设为默认」或「应用接口」。音量和静音控制当前所选设备。\nConfirm device and port changes with the buttons. Volume and mute affect the selected device.")))
-        pack(body, button(tr("Advanced mixer", "高级混音器"),
-                          lambda: self.launch_external([self.desktop_script(), "launch", "audio"]), "accent-button"))
         self.audio_refresh_button = pack(body, button(tr_legacy("Refresh audio devices · 刷新音频设备"), self.refresh_audio))
+
+        # PipeWire Quantum & EasyEffects DSP Cards
+        dsp_grid = pack(body, card_grid(getattr(self, "panel_width", 1200) >= 1020, 12))
+        pw_card = bento_card(tr("PIPEWIRE SAMPLE RATE & QUANTUM", "PipeWire 采样率与缓冲设置"),
+                             tr("Applies live via pw-metadata and persists to ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf",
+                                "通过 pw-metadata 实时生效，并可持久化写入 ~/.config/pipewire/pipewire.conf.d/90-selandia-audio.conf"),
+                             icon_name="audio-card-symbolic", live=True, requires=("pipewire",),
+                             panel=self, config_id="desk.pipewire")
+        pack(pw_card, omni_combo(self, "sound.pw_samplerate", tr("Clock sample rate", "时钟采样率"), [
+            ("44100", "44.1 kHz (CD)"),
+            ("48000", "48 kHz (Standard)"),
+            ("96000", "96 kHz"),
+            ("192000", "192 kHz"),
+        ])[0])
+        pack(pw_card, omni_segmented(self, "sound.pw_quantum", tr("Buffer quantum (samples)", "音频缓冲量子（采样帧）"), [
+            ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"),
+        ])[0])
+        persist_btn = button(tr("Persist runtime settings", "持久化当前运行参数"), self._persist_pipewire_runtime, "small-button")
+        pack(pw_card, persist_btn)
+        if getattr(pw_card, "provenance_strip", None) is not None:
+            pw_card.provenance_strip.set_extra_action(tr("Persist", "持久化"), self._persist_pipewire_runtime)
+        grid_add(dsp_grid, pw_card)
+
+        eq_card = bento_card(tr("EASYEFFECTS AUDIO PROCESSING", "EasyEffects 音频处理"),
+                             tr("Manage EasyEffects background service for EQ, filters, and microphone noise suppression",
+                                "管理 EasyEffects 后台服务，用于均衡器、滤波与麦克风降噪"),
+                             icon_name="audio-input-microphone-symbolic", live=True, requires=("easyeffects",))
+        pack(eq_card, omni_switch(self, "sound.easyeffects_enabled", tr("Run EasyEffects background service", "启用 EasyEffects 后台音频处理服务"))[0])
+        from omni_ui import omni_action_grid
+        pack(eq_card, omni_action_grid([
+            (tr("Open EasyEffects", "打开 EasyEffects 音频处理"), "audio-volume-high-symbolic",
+             lambda: self.launch_external(["easyeffects"]), ("easyeffects",)),
+        ], columns=1))
+        grid_add(dsp_grid, eq_card)
+
         self.audio_controls.set_sensitive(False)
         self.audio_changes = None
         self.audio_refresh_at = 0
@@ -209,13 +244,22 @@ class AudioPage:
         if scale is None:
             return
         upper = 150 if check.get_active() else 100
+        prev_updating = self.audio_updating
+        prev_value = round(scale.get_value())
         self.audio_updating = True
         try:
             scale.set_range(0, upper)
-            if scale.get_value() > upper:
+            if prev_value > upper:
                 scale.set_value(upper)
+                self.audio_values["sink"].set_text(f"{upper}%")
         finally:
-            self.audio_updating = False
+            self.audio_updating = prev_updating
+        if not prev_updating and prev_value > upper:
+            from audio_backend import set_volume
+            device = self.selected_audio_device("sink")
+            if device:
+                name = device["name"]
+                self.audio_action(lambda: set_volume("sink", name, upper))
 
     def audio_advanced_changed(self, _check):
         self.audio_generation += 1
@@ -443,6 +487,7 @@ class AudioPage:
         if not device:
             return
         volume = round(scale.get_value())
+        limit = 150 if (kind == "sink" and getattr(self, "audio_overamp", None) and self.audio_overamp.get_active()) else 100
         name = device["name"]
         self.audio_values[kind].set_text(f"{volume}%")
         prior = self.audio_timers.pop(kind, None)
@@ -457,7 +502,7 @@ class AudioPage:
                 self.audio_timers[kind] = source
                 self.pending.add(source)
             else:
-                self.audio_action(lambda: set_volume(kind, name, volume))
+                self.audio_action(lambda: set_volume(kind, name, volume, max_percent=limit))
             return GLib.SOURCE_REMOVE
         source = GLib.timeout_add(180, apply)
         self.audio_timers[kind] = source
@@ -530,3 +575,17 @@ class AudioPage:
             self.audio_profile_dirty = False
             name = card["name"]
             self.audio_action(lambda: set_profile(name, profile))
+
+    def _persist_pipewire_runtime(self):
+        import omni_ui
+        import system_tweaks_backend as tweaks
+
+        def op():
+            return tweaks.persist_pipewire_runtime()
+
+        def done(res):
+            ok, msg = res
+            self.feedback(msg, not ok)
+            omni_ui.LIVE.refresh(("sound.pw_samplerate", "sound.pw_quantum"))
+
+        self.work(op, done, lambda err: self.feedback(str(err), True), commit=True)

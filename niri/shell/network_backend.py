@@ -1,13 +1,173 @@
-"""Native NetworkManager (nmcli) backend: Wi-Fi scan/join, IP/DNS, VPN & hotspot."""
+"""Native NetworkManager (nmcli) backend: Wi-Fi scan/join, IP/DNS, VPN, hotspot & Airplane Mode."""
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 from i18n import tr
 
 ENV = dict(os.environ, LC_ALL="C")
+
+
+def airplane_state_path() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "selandia-niri/airplane.json"
+
+
+def load_airplane_state() -> dict:
+    path = airplane_state_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "enabled": bool(data.get("enabled", False)),
+                "prev_wifi": bool(data.get("prev_wifi", False)),
+                "prev_wwan": bool(data.get("prev_wwan", False)),
+                "prev_bluetooth": bool(data.get("prev_bluetooth", False)),
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"enabled": False, "prev_wifi": False, "prev_wwan": False, "prev_bluetooth": False}
+
+
+def save_airplane_state(data: dict) -> dict:
+    payload = {
+        "enabled": bool(data.get("enabled", False)),
+        "prev_wifi": bool(data.get("prev_wifi", False)),
+        "prev_wwan": bool(data.get("prev_wwan", False)),
+        "prev_bluetooth": bool(data.get("prev_bluetooth", False)),
+    }
+    path = airplane_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".airplane.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return payload
+
+
+def clear_airplane_mode() -> None:
+    st = load_airplane_state()
+    if st["enabled"]:
+        save_airplane_state({"enabled": False, "prev_wifi": False, "prev_wwan": False, "prev_bluetooth": False})
+
+
+def _probe_radio(kind: str) -> str | None:
+    if not shutil.which("nmcli"):
+        return None
+    try:
+        res = subprocess.run(["nmcli", "radio", kind], capture_output=True, text=True, env=ENV, timeout=3)
+        if res.returncode == 0:
+            return res.stdout.strip().lower()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _read_bluetooth_adapter() -> dict | None:
+    try:
+        from panel_support import bluetooth_state
+        return bluetooth_state()
+    except Exception:
+        return None
+
+
+def _set_bluetooth_power(powered: bool) -> bool:
+    if powered and shutil.which("rfkill"):
+        try:
+            subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, text=True, env=ENV, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    adapter = _read_bluetooth_adapter()
+    if adapter and adapter.get("path"):
+        try:
+            from panel_support import set_bluetooth
+            set_bluetooth(adapter["path"], powered)
+            return True
+        except Exception:
+            pass
+    if shutil.which("rfkill"):
+        try:
+            res = subprocess.run(
+                ["rfkill", "unblock" if powered else "block", "bluetooth"],
+                capture_output=True, text=True, env=ENV, timeout=3,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
+def read_airplane_mode(*, wifi_state: str | None = None) -> bool:
+    """Return independent Airplane Mode state.
+
+    Turning Wi-Fi off alone never activates Airplane Mode. Conversely, if Wi-Fi
+    is turned back on (inside or outside Control Center) while Airplane Mode was
+    active, Airplane Mode automatically clears itself.
+    """
+    st = load_airplane_state()
+    if not st["enabled"]:
+        return False
+    wifi = wifi_state.strip().lower() if isinstance(wifi_state, str) else _probe_radio("wifi")
+    if wifi == "enabled":
+        clear_airplane_mode()
+        return False
+    return True
+
+
+def set_airplane_mode(enabled: bool) -> dict:
+    """Enable or disable independent Airplane Mode with pre-state radio restore."""
+    enabled = bool(enabled)
+    current = load_airplane_state()
+    if enabled:
+        if current["enabled"]:
+            prev_wifi = current["prev_wifi"]
+            prev_wwan = current["prev_wwan"]
+            prev_bt = current["prev_bluetooth"]
+        else:
+            prev_wifi = _probe_radio("wifi") == "enabled"
+            prev_wwan = _probe_radio("wwan") == "enabled"
+            bt = _read_bluetooth_adapter()
+            prev_bt = bool(bt and bt.get("powered"))
+        save_airplane_state({
+            "enabled": True,
+            "prev_wifi": prev_wifi,
+            "prev_wwan": prev_wwan,
+            "prev_bluetooth": prev_bt,
+        })
+        if shutil.which("nmcli"):
+            _run(["radio", "all", "off"], timeout=8)
+        elif shutil.which("rfkill"):
+            subprocess.run(["rfkill", "block", "wifi"], capture_output=True, text=True, env=ENV, timeout=3)
+        _set_bluetooth_power(False)
+        return {"enabled": True, "restored_wifi": False, "restored_bluetooth": False}
+
+    prev_wifi = current["prev_wifi"]
+    prev_wwan = current["prev_wwan"]
+    prev_bt = current["prev_bluetooth"]
+    save_airplane_state({"enabled": False, "prev_wifi": False, "prev_wwan": False, "prev_bluetooth": False})
+    restored_wifi = False
+    restored_bt = False
+    if prev_wifi:
+        if shutil.which("nmcli"):
+            _run(["radio", "wifi", "on"], timeout=10)
+            restored_wifi = True
+        elif shutil.which("rfkill"):
+            res = subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, text=True, env=ENV, timeout=3)
+            restored_wifi = res.returncode == 0
+    if prev_wwan and shutil.which("nmcli"):
+        _run(["radio", "wwan", "on"], timeout=10, check=False)
+    if prev_bt:
+        restored_bt = _set_bluetooth_power(True)
+    return {"enabled": False, "restored_wifi": restored_wifi, "restored_bluetooth": restored_bt}
 
 
 def _run(argv: list[str], *, timeout: int = 12, check: bool = True) -> str:
@@ -132,17 +292,113 @@ def read_state(*, rescan: bool = False) -> dict:
 
 
 def set_wifi_radio(enabled: bool) -> None:
+    if enabled:
+        clear_airplane_mode()
     _run(["radio", "wifi", "on" if enabled else "off"], timeout=10)
+
+
+def _secret_temp_dir() -> str | None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if runtime and os.path.isdir(runtime) and os.access(runtime, os.W_OK):
+        return runtime
+    return None
+
+
+def _run_with_passwd_file(argv: list[str], secret_key: str, secret_value: str, *, timeout: int = 25) -> str:
+    """Pass Wi-Fi/hotspot secrets to nmcli via a 0600 file instead of /proc/cmdline."""
+    if any(ch in secret_value for ch in ("\n", "\r", "\0")):
+        raise ValueError(tr("Password cannot contain newline or null characters", "密码不能包含换行符或空字符"))
+    fd, path = tempfile.mkstemp(prefix=".nmcli-secret-", dir=_secret_temp_dir())
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{secret_key}:{secret_value}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        return _run([*argv, "passwd-file", path], timeout=timeout)
+    finally:
+        try:
+            with open(path, "r+b") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                fh.seek(0)
+                if size > 0:
+                    fh.write(b"\x00" * size)
+                    fh.flush()
+        except OSError:
+            pass
+        Path(path).unlink(missing_ok=True)
+
+
+def _find_wifi_profile_uuid(ssid: str) -> str:
+    raw = _run(["-t", "-f", "UUID,NAME,TYPE", "connection", "show"], timeout=8, check=False)
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        uuid, name, ctype = _split_terse(line, 3)
+        if uuid and name == ssid and ctype in ("802-11-wireless", "wifi"):
+            return uuid
+    return ""
+
+
+def _detect_wifi_key_mgmt(ssid: str) -> str:
+    raw = _run(["-t", "-f", "SSID,SECURITY", "device", "wifi", "list"], timeout=10, check=False)
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        ap_ssid, sec = _split_terse(line, 2)
+        if ap_ssid == ssid:
+            upper = sec.upper()
+            if "SAE" in upper and "WPA2" not in upper and "WPA1" not in upper:
+                return "sae"
+            return "wpa-psk"
+    return "wpa-psk"
+
+
+def _first_wifi_device() -> str:
+    raw = _run(["-t", "-f", "DEVICE,TYPE", "device", "status"], timeout=8, check=False)
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        dev, dtype = _split_terse(line, 2)
+        if dev and dtype == "wifi":
+            return dev
+    return ""
 
 
 def connect_wifi(ssid: str, password: str = "") -> None:
     ssid = ssid.strip()
     if not ssid:
         raise ValueError(tr("Wi-Fi name is empty", "无线网络名称不能为空"))
-    argv = ["device", "wifi", "connect", ssid]
-    if password:
-        argv.extend(["password", password])
-    _run(argv, timeout=25)
+    if any(ch in ssid for ch in ("\n", "\r", "\0")):
+        raise ValueError(tr("Wi-Fi name contains invalid characters", "无线网络名称包含非法字符"))
+    if not password:
+        _run(["device", "wifi", "connect", ssid], timeout=25)
+        return
+    if any(ch in password for ch in ("\n", "\r", "\0")):
+        raise ValueError(tr("Password cannot contain newline or null characters", "密码不能包含换行符或空字符"))
+
+    existing_uuid = _find_wifi_profile_uuid(ssid)
+    key_mgmt = _detect_wifi_key_mgmt(ssid)
+    created_uuid = ""
+    if existing_uuid:
+        target_uuid = existing_uuid
+        _run(["connection", "modify", "uuid", target_uuid, "wifi-sec.key-mgmt", key_mgmt], timeout=10, check=False)
+        _run(["connection", "modify", "uuid", target_uuid, "remove", "802-11-wireless-security.psk"], timeout=10, check=False)
+    else:
+        _run([
+            "connection", "add", "type", "wifi", "con-name", ssid, "ssid", ssid,
+            "wifi-sec.key-mgmt", key_mgmt,
+        ], timeout=12)
+        created_uuid = _find_wifi_profile_uuid(ssid)
+        target_uuid = created_uuid
+
+    up_argv = ["connection", "up", "uuid", target_uuid] if target_uuid else ["connection", "up", "id", ssid]
+    try:
+        _run_with_passwd_file(up_argv, "802-11-wireless-security.psk", password, timeout=25)
+    except Exception:
+        if created_uuid:
+            _run(["connection", "delete", "uuid", created_uuid], timeout=8, check=False)
+        raise
 
 
 def activate_profile(uuid: str, enabled: bool) -> None:
@@ -153,11 +409,45 @@ def forget_profile(uuid: str) -> None:
     _run(["connection", "delete", "uuid", uuid], timeout=12)
 
 
-def toggle_hotspot(enabled: bool, ssid: str = "Selandia-Hotspot", password: str = "") -> None:
+def toggle_hotspot(enabled: bool, ssid: str = "Selandia-Hotspot", password: str = "") -> dict:
     if not enabled:
         _run(["connection", "down", "Hotspot"], timeout=12, check=False)
-        return
-    argv = ["device", "wifi", "hotspot", "ssid", ssid.strip() or "Selandia-Hotspot"]
-    if password and len(password) >= 8:
-        argv.extend(["password", password])
-    _run(argv, timeout=20)
+        return {"active": False, "ssid": "", "password": ""}
+    clean_ssid = ssid.strip() or "Selandia-Hotspot"
+    if any(ch in clean_ssid for ch in ("\n", "\r", "\0")):
+        raise ValueError(tr("Hotspot name contains invalid characters", "热点名称包含非法字符"))
+    if password:
+        if len(password) < 8:
+            raise ValueError(tr("Hotspot password must be at least 8 characters", "热点密码至少需要 8 位字符"))
+        if any(ch in password for ch in ("\n", "\r", "\0")):
+            raise ValueError(tr("Password cannot contain newline or null characters", "密码不能包含换行符或空字符"))
+        wifi_dev = _first_wifi_device()
+        _run(["connection", "delete", "id", "Hotspot"], timeout=8, check=False)
+        add_argv = ["connection", "add", "type", "wifi"]
+        if wifi_dev:
+            add_argv.extend(["ifname", wifi_dev])
+        add_argv.extend([
+            "con-name", "Hotspot", "autoconnect", "no", "ssid", clean_ssid,
+            "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
+            "ipv4.method", "shared", "802-11-wireless-security.key-mgmt", "wpa-psk",
+        ])
+        _run(add_argv, timeout=12)
+        try:
+            _run_with_passwd_file(
+                ["connection", "up", "id", "Hotspot"],
+                "802-11-wireless-security.psk",
+                password,
+                timeout=20,
+            )
+        except Exception:
+            _run(["connection", "delete", "id", "Hotspot"], timeout=8, check=False)
+            raise
+        return {"active": True, "ssid": clean_ssid, "password": password}
+
+    # Auto-generated password: nmcli creates the secret internally without exposing it in /proc/cmdline.
+    _run(["device", "wifi", "hotspot", "con-name", "Hotspot", "ssid", clean_ssid], timeout=20)
+    generated = _run(
+        ["-s", "-g", "802-11-wireless-security.psk", "connection", "show", "Hotspot"],
+        timeout=5, check=False,
+    ).strip()
+    return {"active": True, "ssid": clean_ssid, "password": generated}

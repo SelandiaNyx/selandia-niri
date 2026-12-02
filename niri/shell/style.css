@@ -1,118 +1,130 @@
-/* Structural GTK3 fallback for the Selandia shell (Sakura Nyan MD3).
+/* Structural GTK3 fallback for Selandia Miku 01 Studio Blueprint.
  *
- * Load order is style.css -> generated theme/panel.css -> control_center.css.
- * Colour roles and type sizes are defined here only so the window still looks
- * coherent if the generated stylesheet is missing; appearance.py writes the
- * authoritative MD3 @define-color roles in theme/panel.css and control_center.css
- * layers component-specific composition on top.  Every widget selector stays scoped
- * to window.glass-window (or a native dialog) so GTK's font chooser keeps its
- * own opaque surface. */
-@define-color md3_primary #9da8ff;
-@define-color md3_on_primary #16112b;
-@define-color md3_primary_container #4f4b78;
-@define-color md3_on_primary_container #efeaf8;
-@define-color md3_secondary #ff8dc7;
-@define-color md3_on_secondary #16112b;
-@define-color md3_secondary_container #5b4363;
-@define-color md3_on_secondary_container #efeaf8;
-@define-color md3_surface #1b1728;
-@define-color md3_surface_container_low #211c30;
-@define-color md3_surface_container #262138;
-@define-color md3_surface_container_high #312a47;
-@define-color md3_surface_container_highest #3b3451;
-@define-color md3_surface_sunken #13101d;
-@define-color md3_on_surface #efeaf8;
-@define-color md3_on_surface_variant #cfc5e4;
-@define-color md3_outline rgba(239, 234, 248, 0.140);
-@define-color md3_outline_variant rgba(239, 234, 248, 0.060);
-@define-color md3_error #ff8aa0;
-@define-color md3_on_error #1b1728;
-@define-color md3_error_container #694158;
-@define-color md3_on_error_container #efeaf8;
-@define-color md3_inverse_surface #efeaf8;
-@define-color md3_inverse_on_surface #1b1728;
-/* Compatibility aliases used by the rest of the shell templates. */
-@define-color ink #efeaf8;
-@define-color muted #cfc5e4;
-@define-color cyan #9da8ff;
-@define-color violet #ff8dc7;
-@define-color accent #9da8ff;
-@define-color secondary #ff8dc7;
-@define-color surface #241f35;
-@define-color surface_raised #312a47;
-@define-color bg #1b1728;
-@define-color border #968ec9;
-@define-color on_accent #16112b;
-@define-color danger #ff8aa0;
-@define-color success #7ce0be;
-@define-color warning #ffd878;
+ * Load order: style.css -> generated theme/panel.css -> control_center.css.
+ * Every widget selector stays scoped to window.glass-window (or native dialog/tooltip)
+ * so GTK native dialogs keep solid opaque surfaces. */
+@define-color md3_primary #39c5bb;
+@define-color md3_on_primary #061617;
+@define-color md3_primary_container #1b4449;
+@define-color md3_on_primary_container #edf8f8;
+@define-color md3_secondary #ff4d97;
+@define-color md3_on_secondary #061617;
+@define-color md3_secondary_container #4a2338;
+@define-color md3_on_secondary_container #edf8f8;
+@define-color md3_surface #0e1418;
+@define-color md3_surface_container_low #121a20;
+@define-color md3_surface_container #141d23;
+@define-color md3_surface_container_high #1c2932;
+@define-color md3_surface_container_highest #24333d;
+@define-color md3_surface_sunken #080c0f;
+@define-color md3_on_surface #edf8f8;
+@define-color md3_on_surface_variant #a2c5ca;
+@define-color md3_outline rgba(237, 248, 248, 0.160);
+@define-color md3_outline_variant rgba(237, 248, 248, 0.070);
+@define-color md3_error #ff6b8b;
+@define-color md3_on_error #0e1418;
+@define-color md3_error_container #572534;
+@define-color md3_on_error_container #edf8f8;
+@define-color md3_inverse_surface #edf8f8;
+@define-color md3_inverse_on_surface #0e1418;
+@define-color draft_line alpha(@md3_on_surface, .10);
+@define-color draft_line_strong alpha(@md3_on_surface, .26);
+@define-color ruler_tick alpha(@md3_on_surface, .34);
+@define-color plate_scrim @md3_surface;
+@define-color miku_teal @md3_primary;
+@define-color miku_crimson @md3_secondary;
+/* Compatibility aliases used by shell templates. */
+@define-color ink #edf8f8;
+@define-color muted #a2c5ca;
+@define-color cyan #39c5bb;
+@define-color violet #ff4d97;
+@define-color accent #39c5bb;
+@define-color secondary #ff4d97;
+@define-color surface #141d23;
+@define-color surface_raised #1c2932;
+@define-color bg #0e1418;
+@define-color border #58a8a4;
+@define-color on_accent #061617;
+@define-color danger #ff6b8b;
+@define-color success #4adeb2;
+@define-color warning #ffd166;
 
 window.glass-window * {
     font-family: "Adwaita Sans", "Noto Sans CJK SC", "Noto Sans", sans-serif;
-    font-size: 14px;
+    font-size: 13px;
 }
 window.glass-window { background: transparent; color: @md3_on_surface; }
 window.glass-window .glass-surface {
     color: @md3_on_surface;
-    background-color: alpha(@md3_surface, .94);
+    background-color: alpha(@md3_surface, .95);
     background-image: none;
-    border: 1px solid alpha(@md3_primary, .36);
-    border-radius: 28px;
-    box-shadow: inset 0 1px alpha(@md3_primary, .22), 0 24px 60px rgba(0, 0, 0, .36);
+    border: 1px solid @draft_line_strong;
+    border-radius: 10px;
+    box-shadow: inset 0 1px alpha(@md3_on_surface, .06), 0 24px 60px rgba(0, 0, 0, .38);
 }
-window.glass-window .panel-header { padding: 18px 22px 16px; border-bottom: 1px solid alpha(@md3_primary, .24); background-color: @md3_surface_container_low; }
-window.glass-window .panel-content { padding: 18px 22px 22px; }
-window.glass-window .panel-title { color: @md3_on_surface; font-size: 19.5px; font-weight: 700; letter-spacing: -.3px; }
-window.glass-window .subtitle { color: @md3_on_surface_variant; font-size: 11.38px; }
-window.glass-window .eyebrow { color: @md3_primary; font-size: 8.94px; font-weight: 700; letter-spacing: 1.8px; margin-bottom: 5px; }
-window.glass-window .section-title { color: @md3_primary; font-size: 8.94px; font-weight: 700; letter-spacing: 1.8px; margin-bottom: 2px; }
-window.glass-window .clock { color: @md3_on_surface; font-size: 29.25px; font-weight: 700; letter-spacing: -.8px; }
+window.glass-window .panel-header { padding: 13px 21px; border-bottom: 1px solid @draft_line; background-color: @md3_surface; }
+window.glass-window .panel-content { padding: 13px 21px 21px; }
+window.glass-window .panel-title { color: @md3_on_surface; font-size: 21px; font-weight: 700; letter-spacing: -.2px; }
+window.glass-window .subtitle { color: @md3_on_surface_variant; font-size: 13px; }
+window.glass-window .eyebrow,
+window.glass-window .section-title { color: @md3_on_surface_variant; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 10.5px; font-weight: 700; letter-spacing: 1.5px; margin-bottom: 3px; }
+window.glass-window .clock { color: @md3_on_surface; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 34px; font-weight: 300; letter-spacing: -.6px; }
 window.glass-window .card,
 window.glass-window .message,
 window.glass-window .metric-card,
 window.glass-window .pulse-card,
 window.glass-window .application-audio {
-    padding: 16px;
-    border: 1px solid alpha(@md3_on_surface, .12);
-    border-radius: 24px;
-    background-color: alpha(@md3_surface_container, .94);
+    padding: 13px 21px;
+    border: 1px solid @draft_line;
+    border-radius: 6px;
+    background-color: @md3_surface_container;
     background-image: none;
-    box-shadow: inset 0 1px alpha(@md3_on_surface, .06);
+    box-shadow: none;
 }
 window.glass-window button {
     color: @md3_on_surface;
     background-image: none;
-    background-color: alpha(@md3_surface_container_high, .92);
-    border: 1px solid alpha(@md3_on_surface, .16);
-    border-radius: 14px;
-    padding: 8px 14px;
+    background-color: @md3_surface_container_high;
+    border: 1px solid @draft_line_strong;
+    border-radius: 4px;
+    padding: 6px 13px;
     box-shadow: none;
     text-shadow: none;
-    transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
 }
 window.glass-window button:hover {
     color: @md3_on_primary_container;
     background-color: @md3_primary_container;
-    border-color: alpha(@md3_primary, .55);
-    border-radius: 14px;
+    border-color: @miku_teal;
 }
 window.glass-window button:checked,
 window.glass-window button:active {
     color: @md3_on_primary_container;
     background-color: @md3_primary_container;
-    border-color: @md3_primary;
-    border-radius: 14px;
+    border-color: @miku_teal;
 }
 window.glass-window button:focus,
 window.glass-window button:focus-within {
     outline: none;
-    border-color: @md3_primary;
-    box-shadow: inset 0 0 0 2px @md3_primary;
+    border-color: @miku_teal;
+    box-shadow: inset 0 0 0 2px @miku_teal;
 }
-window.glass-window button:disabled { opacity: .38; }
+window.glass-window button:disabled {
+    opacity: 1;
+    color: alpha(@md3_on_surface, .45);
+    background-color: transparent;
+    background-image: none;
+    border-color: @draft_line_strong;
+    box-shadow: none;
+}
+window.glass-window button:disabled label,
+window.glass-window button:disabled image {
+    color: alpha(@md3_on_surface, .45);
+    opacity: 1;
+}
 window.glass-window button.flat,
 window.glass-window button.md3-text-button {
-    color: @md3_primary;
+    color: @miku_teal;
     background-color: transparent;
     background-image: none;
     border-color: transparent;
@@ -121,93 +133,91 @@ window.glass-window button.md3-text-button {
 window.glass-window button.flat:hover,
 window.glass-window button.md3-text-button:hover {
     color: @md3_on_primary_container;
-    background-color: alpha(@md3_primary, .16);
-    border-color: transparent;
+    background-color: alpha(@md3_primary, .12);
+    border-color: @draft_line;
 }
 window.glass-window button.flat:checked,
 window.glass-window button.md3-text-button:checked {
     color: @md3_on_primary_container;
     background-color: @md3_primary_container;
-    border-color: transparent;
+    border-color: @miku_teal;
 }
 window.glass-window button.accent-button {
     color: @md3_on_primary;
-    background-color: @md3_primary;
-    border-color: @md3_primary;
+    background-color: @miku_teal;
+    border-color: @miku_teal;
     font-weight: 700;
 }
 window.glass-window button.accent-button:hover { background-color: alpha(@md3_primary, .88); }
 window.glass-window button.accent-button:focus { box-shadow: inset 0 0 0 2px @md3_on_primary; }
-window.glass-window button.power-button { color: @md3_error; border-color: alpha(@md3_error, .38); background-color: alpha(@md3_error, .12); }
-window.glass-window .status { color: @md3_primary; font-size: 11.38px; font-weight: 600; }
+window.glass-window button.power-button { color: @md3_error; border-color: alpha(@md3_error, .45); background-color: transparent; }
+window.glass-window .status { color: @miku_teal; font-size: 13px; font-weight: 600; }
 window.glass-window .status.error { color: @md3_error; }
-window.glass-window .value { color: @md3_primary; font-family: "JetBrainsMono Nerd Font", monospace; font-weight: 700; }
+window.glass-window .value { color: @miku_teal; font-family: "JetBrainsMono Nerd Font", monospace; font-weight: 700; }
 window.glass-window .hint,
 window.glass-window .control-label { color: @md3_on_surface_variant; }
 window.glass-window button.close-button {
-    min-width: 32px;
-    min-height: 32px;
+    min-width: 28px;
+    min-height: 28px;
     padding: 0;
-    border-radius: 999px;
+    border-radius: 3px;
     color: @md3_on_surface_variant;
-    background-color: alpha(@md3_surface_container_high, .88);
-    border-color: alpha(@md3_on_surface, .14);
-    font-size: 16.25px;
+    background-color: transparent;
+    border: 1px solid @draft_line;
+    font-size: 16px;
 }
-window.glass-window button.close-button:hover { color: @md3_on_primary_container; background-color: @md3_primary_container; border-color: @md3_primary; }
-window.glass-window button.close-button:checked,
-window.glass-window button.close-button:active { border-radius: 999px; }
-window.glass-window .control-tabs { padding: 4px; border: 1px solid alpha(@md3_primary, .26); border-radius: 16px; background-color: @md3_surface_container_low; }
+window.glass-window button.close-button:hover { color: @md3_on_error; background-color: @miku_crimson; border-color: @miku_crimson; }
+window.glass-window .control-tabs { padding: 2px; border: 1px solid @draft_line; border-radius: 4px; background-color: @md3_surface_container_low; }
 window.glass-window .control-tabs button {
     color: @md3_on_surface_variant;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 999px;
+    border-radius: 3px;
     box-shadow: none;
-    padding: 6px 6px;
-    font-size: 9.75px;
-    font-weight: 600;
+    padding: 5px 10px;
+    font-size: 10.5px;
+    font-weight: 700;
 }
-window.glass-window .control-tabs button:hover { color: @md3_on_surface; background-color: alpha(@md3_primary, .14); }
+window.glass-window .control-tabs button:hover { color: @md3_on_surface; background-color: @md3_surface_container; }
 window.glass-window .control-tabs button:checked,
 window.glass-window .control-tabs button:active,
 window.glass-window .control-tabs button:selected {
-    color: @md3_on_primary_container;
-    background-color: @md3_primary_container;
-    border-color: @md3_primary;
-    border-radius: 999px;
+    color: @miku_teal;
+    background-color: @md3_surface_container_high;
+    border-color: @draft_line;
+    border-bottom: 2px solid @miku_teal;
 }
-window.glass-window scale { padding: 6px 2px; }
-window.glass-window scale trough { min-height: 7px; border: none; border-radius: 999px; background-color: @md3_surface_sunken; }
-window.glass-window scale highlight { min-height: 7px; border: none; border-radius: 999px; background-image: none; background-color: @md3_primary; }
+window.glass-window scale { padding: 8px 2px; }
+window.glass-window scale trough { min-height: 2px; border: none; border-radius: 0; background-color: @draft_line_strong; }
+window.glass-window scale highlight { min-height: 2px; border: none; border-radius: 0; background-image: none; background-color: @miku_teal; }
 window.glass-window scale slider {
-    min-width: 18px;
-    min-height: 18px;
+    min-width: 12px;
+    min-height: 12px;
     margin: -5px;
-    border: 2px solid @md3_primary;
-    border-radius: 999px;
-    background-color: #ffffff;
+    border: 1.5px solid @miku_teal;
+    border-radius: 3px;
+    background-color: @md3_on_surface;
     background-image: none;
     box-shadow: none;
 }
-window.glass-window scale:focus trough { outline: none; box-shadow: 0 0 0 2px alpha(@md3_primary, .55); }
+window.glass-window scale:focus trough { outline: none; box-shadow: 0 0 0 2px alpha(@md3_primary, .45); }
 window.glass-window scale:disabled { opacity: .38; }
 window.glass-window progressbar trough,
-window.glass-window .metric-progress trough { min-height: 7px; border: none; border-radius: 999px; background-color: @md3_surface_sunken; }
+window.glass-window .metric-progress trough { min-height: 4px; border: 1px solid @draft_line; border-radius: 1px; background-color: @md3_surface_sunken; }
 window.glass-window progressbar progress,
-window.glass-window .metric-progress progress { min-height: 7px; border: none; border-radius: 999px; background-image: none; background-color: @md3_primary; }
+window.glass-window .metric-progress progress { min-height: 4px; border: none; border-radius: 1px; background-image: none; background-color: @miku_teal; }
 window.glass-window entry,
 window.glass-window spinbutton {
     color: @md3_on_surface;
-    caret-color: @md3_primary;
-    border: 1px solid alpha(@md3_on_surface, .18);
-    border-radius: 16px;
-    padding: 9px 13px;
-    background-color: alpha(@md3_surface_sunken, .92);
+    caret-color: @miku_teal;
+    border: 1px solid @draft_line_strong;
+    border-radius: 4px;
+    padding: 7px 11px;
+    background-color: @md3_surface_sunken;
     box-shadow: none;
 }
 window.glass-window entry:focus,
-window.glass-window spinbutton:focus { outline: none; border-color: @md3_primary; box-shadow: inset 0 0 0 1px alpha(@md3_primary, .70); }
+window.glass-window spinbutton:focus { outline: none; border-color: @miku_teal; box-shadow: inset 0 0 0 1px @miku_teal; }
 window.glass-window entry selection,
 window.glass-window textview text selection { background-color: @md3_primary_container; color: @md3_on_primary_container; }
 window.glass-window spinbutton entry { min-width: 45px; padding: 5px; background: transparent; border: none; }
@@ -215,83 +225,74 @@ window.glass-window spinbutton button { padding: 5px 8px; border: none; backgrou
 window.glass-window menu,
 window.glass-window tooltip {
     color: @md3_on_surface;
-    background-color: @md3_surface_container_high;
-    border: 1px solid alpha(@md3_primary, .36);
-    border-radius: 14px;
+    background-color: @md3_surface_container_highest;
+    border: 1px solid @draft_line_strong;
+    border-radius: 4px;
     padding: 6px;
 }
-window.glass-window menuitem { padding: 8px 10px; border-radius: 14px; }
+window.glass-window menuitem { padding: 7px 10px; border-radius: 3px; }
 window.glass-window menuitem:hover { background-color: @md3_primary_container; color: @md3_on_primary_container; }
 window.glass-window list.wallpaper-list { background: transparent; color: @md3_on_surface; }
 window.glass-window list.wallpaper-list row {
-    border: 1px solid alpha(@md3_on_surface, .12);
-    border-radius: 14px;
+    border: 1px solid @draft_line;
+    border-radius: 4px;
     margin: 2px 0;
     padding: 7px 10px;
     background: @md3_surface_container;
     color: @md3_on_surface;
 }
-window.glass-window list.wallpaper-list row:hover {
-    background: alpha(@md3_primary, .14);
-    border-radius: 14px;
-}
+window.glass-window list.wallpaper-list row:hover { background: @md3_surface_container_high; }
 window.glass-window list.wallpaper-list row:selected,
 window.glass-window list.wallpaper-list row:active {
-    color: @md3_on_primary_container;
-    background: @md3_primary_container;
-    border-color: @md3_primary;
-    border-radius: 14px;
+    color: @md3_on_surface;
+    background: @md3_surface_container_high;
+    border-color: @draft_line_strong;
+    border-left: 2px solid @miku_crimson;
 }
 window.glass-window flowbox.wallpaper-grid { background: transparent; padding: 4px; }
 window.glass-window flowbox.wallpaper-grid flowboxchild,
 window.glass-window .wallpaper-tile {
-    padding: 10px;
-    border: 1px solid alpha(@md3_on_surface, .12);
-    border-radius: 24px;
+    padding: 8px;
+    border: 1px solid @draft_line;
+    border-radius: 6px;
     background-color: @md3_surface_container;
     box-shadow: none;
 }
 window.glass-window flowbox.wallpaper-grid flowboxchild:hover,
-window.glass-window .wallpaper-tile:hover {
-    background-color: @md3_surface_container_high;
-    border-radius: 24px;
-}
+window.glass-window .wallpaper-tile:hover { background-color: @md3_surface_container_high; }
 window.glass-window flowbox.wallpaper-grid flowboxchild:selected,
 window.glass-window .wallpaper-tile:selected {
-    border-radius: 24px;
     background-image: none;
-    border-color: @md3_primary;
+    border-color: @miku_teal;
     background-color: @md3_primary_container;
 }
 window.glass-window .keycap {
-    color: @md3_on_primary_container;
+    color: @md3_on_surface;
     font-family: "JetBrainsMono Nerd Font", monospace;
-    font-size: 9.75px;
+    font-size: 10.5px;
     font-weight: 700;
-    background-color: @md3_primary_container;
-    border: 1px solid alpha(@md3_primary, .48);
-    border-radius: 14px;
-    padding: 5px 10px;
+    background-color: @md3_surface_sunken;
+    border: 1px solid @draft_line_strong;
+    border-radius: 3px;
+    padding: 3px 8px;
     box-shadow: none;
     text-shadow: none;
 }
-window.glass-window .shortcut-description { color: @md3_on_surface; font-size: 11.38px; }
-window.glass-window .empty-state { color: @md3_on_surface_variant; padding: 40px; }
-window.glass-window .provider-status { color: @md3_primary; font-size: 9.75px; font-weight: 700; padding: 2px 2px 4px; }
-window.glass-window .welcome-icon { color: @md3_secondary; font-size: 19.5px; margin-bottom: 4px; }
-window.glass-window .welcome-title { color: @md3_on_surface; font-size: 19.5px; font-weight: 700; letter-spacing: -.3px; }
-window.glass-window .welcome-copy { color: @md3_on_surface; font-size: 11.38px; margin: 12px 0; }
-window.glass-window .user-message { background-color: @md3_primary_container; margin-left: 20px; border-bottom-right-radius: 8px; }
-window.glass-window .assistant-message { background-color: @md3_surface_container_high; margin-right: 8px; border-bottom-left-radius: 8px; border-left: 4px solid @md3_secondary; }
-window.glass-window .message-role { color: @md3_primary; font-size: 8.94px; font-weight: 700; letter-spacing: 1.8px; }
-window.glass-window .message-text { font-size: 11.38px; color: @md3_on_surface; }
-window.glass-window .composer { padding: 12px; border: 1px solid alpha(@md3_primary, .30); border-radius: 24px; background-color: @md3_surface_container_low; box-shadow: none; }
+window.glass-window .shortcut-description { color: @md3_on_surface; font-size: 13px; }
+window.glass-window .empty-state { color: @md3_on_surface_variant; padding: 34px; }
+window.glass-window .provider-status { color: @miku_teal; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 10.5px; font-weight: 700; padding: 2px 2px 4px; }
+window.glass-window .welcome-icon { color: @miku_crimson; font-size: 21px; margin-bottom: 4px; }
+window.glass-window .welcome-title { color: @md3_on_surface; font-size: 21px; font-weight: 700; letter-spacing: -.3px; }
+window.glass-window .welcome-copy { color: @md3_on_surface; font-size: 13px; margin: 12px 0; }
+window.glass-window .user-message { background-color: @md3_primary_container; margin-left: 20px; border-right: 2px solid @miku_teal; }
+window.glass-window .assistant-message { background-color: @md3_surface_container; margin-right: 8px; border-left: 2px solid @miku_crimson; }
+window.glass-window .message-role { color: @md3_on_surface_variant; font-family: "JetBrainsMono Nerd Font", monospace; font-size: 10.5px; font-weight: 700; letter-spacing: 1.5px; }
+window.glass-window .message-text { font-size: 13px; color: @md3_on_surface; }
+window.glass-window .composer { padding: 10px 13px; border: 1px solid @draft_line_strong; border-radius: 6px; background-color: @md3_surface_sunken; box-shadow: none; }
 window.glass-window textview,
-window.glass-window textview text { background: transparent; color: @md3_on_surface; caret-color: @md3_primary; }
-window.glass-window textview { font-size: 11.38px; }
+window.glass-window textview text { background: transparent; color: @md3_on_surface; caret-color: @miku_teal; }
+window.glass-window textview { font-size: 13px; }
 
-/* Reserved scrollbar gutter: the thin thumb never grows over content or
- * changes layer geometry.  Reset Breeze's padding and borders first. */
 window.glass-window scrollbar,
 window.glass-window scrollbar trough,
 window.glass-window scrollbar slider {
@@ -305,31 +306,28 @@ window.glass-window scrollbar { background: transparent; opacity: 1; }
 window.glass-window scrollbar trough { background: transparent; }
 window.glass-window scrollbar.vertical { min-width: 10px; }
 window.glass-window scrollbar.horizontal { min-height: 10px; }
-window.glass-window scrollbar slider { background-color: alpha(@md3_on_surface, .26); border-radius: 999px; transition: background-color 120ms ease-out; }
-window.glass-window scrollbar.vertical slider { min-width: 4px; min-height: 32px; margin: 0 3px; }
-window.glass-window scrollbar.horizontal slider { min-height: 4px; min-width: 32px; margin: 3px 0; }
+window.glass-window scrollbar slider { background-color: @draft_line_strong; border-radius: 1px; transition: background-color 120ms ease-out; }
+window.glass-window scrollbar.vertical slider { min-width: 3px; min-height: 32px; margin: 0 3px; }
+window.glass-window scrollbar.horizontal slider { min-height: 3px; min-width: 32px; margin: 3px 0; }
 window.glass-window scrollbar slider:hover { background-color: alpha(@md3_primary, .65); }
-window.glass-window scrollbar slider:active { background-color: @md3_primary; }
+window.glass-window scrollbar slider:active { background-color: @miku_teal; }
 window.glass-window scrolledwindow,
 window.glass-window viewport { background: transparent; border: none; }
+window.glass-window row:focus { outline: none; box-shadow: inset 0 -1px 0 @draft_line_strong; }
 
-/* Calendar 的真源在 appearance.py 模板（生成 niri/theme/panel.css）。
-   此文件不再重复声明日历规则，避免被后加载的生成物覆盖成“假真源”。 */
-window.glass-window row:focus { outline: none; box-shadow: inset 0 0 0 2px alpha(@md3_primary, .90); }
-
-/* Native font chooser fallback: solid, fully contrasted surfaces. */
+/* Native dialogs & solid opaque tooltips */
 dialog { background: @md3_surface; color: @md3_on_surface; }
 dialog headerbar { background: @md3_surface_container_high; color: @md3_on_surface; border-bottom: 1px solid @md3_outline; box-shadow: none; }
 dialog label { color: inherit; text-shadow: none; }
-dialog button { background: @md3_surface_container_high; color: @md3_on_surface; border: 1px solid @md3_outline; border-radius: 14px; box-shadow: none; text-shadow: none; padding: 8px 14px; }
-dialog button:hover { background: @md3_primary_container; color: @md3_on_primary_container; border-color: @md3_primary; }
-dialog button:disabled { opacity: .38; }
-dialog button.suggested-action { background: @md3_primary; color: @md3_on_primary; border-color: @md3_primary; font-weight: 700; }
+dialog button { background: @md3_surface_container_high; color: @md3_on_surface; border: 1px solid @md3_outline; border-radius: 4px; box-shadow: none; text-shadow: none; padding: 7px 14px; }
+dialog button:hover { background: @md3_primary_container; color: @md3_on_primary_container; border-color: @miku_teal; }
+dialog button:disabled { opacity: 1; color: alpha(@md3_on_surface, .45); background: transparent; border-color: @draft_line_strong; box-shadow: none; }
+dialog button.suggested-action { background: @miku_teal; color: @md3_on_primary; border-color: @miku_teal; font-weight: 700; }
 dialog button.destructive-action { background: @md3_error_container; color: @md3_error; border-color: @md3_error; }
 dialog button:focus,
-dialog entry:focus { outline: 2px solid @md3_primary; outline-offset: -2px; }
+dialog entry:focus { outline: 2px solid @miku_teal; outline-offset: -2px; }
 dialog entry,
-dialog spinbutton { background: @md3_surface_container_high; color: @md3_on_surface; caret-color: @md3_primary; border: 1px solid @md3_outline; border-radius: 16px; box-shadow: none; padding: 8px 12px; }
+dialog spinbutton { background: @md3_surface_container_high; color: @md3_on_surface; caret-color: @miku_teal; border: 1px solid @md3_outline; border-radius: 4px; box-shadow: none; padding: 7px 12px; }
 dialog entry selection { background: @md3_primary_container; color: @md3_on_primary_container; }
 dialog .view,
 dialog treeview,
@@ -339,3 +337,32 @@ dialog treeview:selected { background: @md3_primary_container; color: @md3_on_pr
 dialog textview,
 dialog textview text { background: @md3_surface_container_high; color: @md3_on_surface; }
 dialog separator { background: @md3_outline; }
+tooltip,
+tooltip.background,
+window.tooltip,
+window.tooltip.background {
+    background-color: @md3_surface_container_highest;
+    background-image: none;
+    color: @md3_on_surface;
+    border: 1px solid @draft_line_strong;
+    border-left: 2px solid @miku_crimson;
+    border-radius: 4px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
+    padding: 0;
+    opacity: 1;
+}
+tooltip > box,
+window.tooltip > box,
+window.tooltip decoration {
+    background-color: @md3_surface_container_highest;
+    background-image: none;
+    border-radius: 3px;
+    padding: 6px 11px;
+}
+tooltip label,
+window.tooltip label {
+    color: @md3_on_surface;
+    background-color: transparent;
+    font-weight: 600;
+    text-shadow: none;
+}

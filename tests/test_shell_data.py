@@ -17,7 +17,8 @@ import shortcuts
 
 class ShortcutTests(unittest.TestCase):
     def test_every_real_binding_has_a_searchable_entry(self):
-        text = (shortcuts.BASE / "conf/binds.kdl").read_text()
+        bind_files = [shortcuts.BASE / "conf/binds.kdl"] + sorted((shortcuts.BASE / "conf/binds").glob("*.kdl"))
+        text = "\n".join(path.read_text() for path in bind_files if path.is_file())
         expected = {line.split()[0].replace("Mod", "Super").replace("Page_", "Page")
                     for line in text.splitlines() if re.match(r"^    \w.*\{", line)}
         rows = shortcuts.load_shortcuts()

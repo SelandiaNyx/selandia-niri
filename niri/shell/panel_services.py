@@ -1,6 +1,8 @@
 """Unified Services page: Desktop managed services + systemd user & system units."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
 import subprocess
 
 import gi
@@ -10,13 +12,13 @@ from gi.repository import GLib, Gtk
 from control_widgets import (
     data_row,
     inline_confirm_bar,
-    nyx_guide_banner,
     pack,
     status_badge,
     style,
     wrap_label,
 )
 from i18n import tr
+from omni_ui import DependencyStrip
 import system_settings as desktop_backend
 import systemd_backend as sysd
 
@@ -29,13 +31,9 @@ class ServicesPage(Gtk.Box):
         self.state_filter = "all"
         self.busy = False
         self._search_timer = None
+        self.connect("destroy", self._on_destroy)
 
-        pack(self, nyx_guide_banner(
-            "services",
-            tr("Control Selandia desktop daemons, user systemd services, and system-wide units (Polkit authenticated).",
-               "统一管理桌面常驻服务、当前用户的 systemd 单元以及系统级服务（系统服务修改自动唤起 Polkit 鉴权）。"),
-            skin="engineer",
-        ))
+        # Missing packages are auto-detected inline inside each feature card.
 
         # Top subtabs
         tabs = style(Gtk.Box(spacing=6), "md3-subtabs")
@@ -44,6 +42,7 @@ class ServicesPage(Gtk.Box):
             ("desktop", tr("Desktop services", "桌面托管服务")),
             ("user", tr("User systemd", "用户服务 (--user)")),
             ("system", tr("System systemd", "系统服务 (root)")),
+            ("timers", tr("Timers & Boot", "定时任务与开机耗时")),
         ):
             btn = Gtk.ToggleButton(label=label_text)
             btn.connect("toggled", self._on_tab, key)
@@ -94,9 +93,14 @@ class ServicesPage(Gtk.Box):
             if other_key != key and other.get_active():
                 other.set_active(False)
         self.scope = key
-        self.toolbar.set_visible(key != "desktop")
+        self.toolbar.set_visible(key in ("user", "system"))
         self._clear_confirm()
         self.refresh()
+
+    def _on_destroy(self, *_):
+        if self._search_timer is not None:
+            GLib.source_remove(self._search_timer)
+            self._search_timer = None
 
     def _on_search(self, *_):
         if self._search_timer is not None:
@@ -105,6 +109,8 @@ class ServicesPage(Gtk.Box):
 
     def _run_search(self):
         self._search_timer = None
+        if not getattr(self.panel, "alive", True) or self.in_destruction():
+            return GLib.SOURCE_REMOVE
         self.refresh()
         return GLib.SOURCE_REMOVE
 
@@ -119,9 +125,52 @@ class ServicesPage(Gtk.Box):
 
         if scope == "desktop":
             self.panel.work(desktop_backend.service_state, self._render_desktop, self._failed)
+        elif scope == "timers":
+            self.panel.work(self._read_timers_and_boot, self._render_timers, self._failed)
         else:
             self.panel.work(lambda: sysd.list_units(scope, query=query, state_filter=flt),
                             lambda items: self._render_systemd(scope, items), self._failed)
+
+    @staticmethod
+    def _read_timers_and_boot() -> dict:
+        boot_summary = ""
+        blame: list[str] = []
+        timers: list[str] = []
+        try:
+            r = subprocess.run(["systemd-analyze", "time"], capture_output=True, text=True, timeout=4)
+            if r.returncode == 0:
+                boot_summary = r.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            r = subprocess.run(["systemd-analyze", "blame", "--no-pager"], capture_output=True, text=True, timeout=4)
+            if r.returncode == 0:
+                blame = [ln.strip() for ln in r.stdout.splitlines()[:10] if ln.strip()]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            r = subprocess.run(["systemctl", "list-timers", "--all", "--no-pager", "--no-legend"], capture_output=True, text=True, timeout=4)
+            if r.returncode == 0:
+                timers = [ln.strip() for ln in r.stdout.splitlines()[:16] if ln.strip()]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return {"boot": boot_summary, "blame": blame, "timers": timers}
+
+    def _render_timers(self, data: dict):
+        self.busy = False
+        self._set_notice("")
+        for child in self.card_box.get_children():
+            child.destroy()
+        pack(self.card_box, wrap_label(tr("BOOT PERFORMANCE (SYSTEMD-ANALYZE)", "系统开机启动耗时分析"), "section-title"))
+        pack(self.card_box, wrap_label(data["boot"] or tr("Boot timing unavailable", "无法读取启动耗时"), "control-label"))
+        for ln in data["blame"]:
+            pack(self.card_box, data_row(wrap_label(ln, "hint"), status_badge("BOOT", "info")))
+        pack(self.card_box, wrap_label(tr("SCHEDULED SYSTEMD TIMERS", "系统定时任务（Timers）"), "section-title"))
+        if not data["timers"]:
+            pack(self.card_box, wrap_label(tr("No active timers found.", "未检测到活动定时任务。"), "hint"))
+        for ln in data["timers"]:
+            pack(self.card_box, data_row(wrap_label(ln, "hint"), status_badge("TIMER", "ok")))
+        self.card_box.show_all()
 
     def _failed(self, err):
         self.busy = False
@@ -136,7 +185,7 @@ class ServicesPage(Gtk.Box):
         names = {
             "clipboard": (tr("Clipboard history (cliphist)", "剪贴板历史守护"), tr("Stores text and image history across copies", "后台记录文本与图片剪贴板历史")),
             "notifications": (tr("Notification daemon (SwayNC)", "通知中心服务（SwayNC）"), tr("Manages toast alerts and notification drawer", "接管桌面弹窗与右侧通知抽屉")),
-            "bar": (tr("Top status bar & island (Eww)", "三段顶栏与灵动岛（Eww）"), tr("Workspace capsules, telemetry and media island", "工作区胶囊、监控与居中灵动岛")),
+            "bar": (tr("Top status bar & center island (Eww)", "顶栏与居中信息岛（Eww）"), tr("Workspace capsules, telemetry and expandable clock island", "工作区标签、硬件监控与可展开居中信息岛")),
         }
         for key, (title, sub) in names.items():
             info = state.get(key) or {}
@@ -189,6 +238,11 @@ class ServicesPage(Gtk.Box):
         self._clear_confirm()
         def op():
             subprocess.run(["cliphist", "wipe"], capture_output=True, timeout=5, check=True)
+            subprocess.run(["wl-copy", "--clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+            thumb_dir = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "selandia-niri" / "cliphist-thumbs"
+            if thumb_dir.is_dir():
+                for thumb in thumb_dir.glob("*.png"):
+                    thumb.unlink(missing_ok=True)
         self.panel.work(op, lambda _: self.panel.feedback(tr("Clipboard history cleared", "剪贴板历史已清空")),
                         lambda err: self._set_notice(str(err)), commit=True)
 

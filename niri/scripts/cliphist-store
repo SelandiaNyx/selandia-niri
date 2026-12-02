@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Drop sensitive password-manager, empty, or cleared Wayland clipboard offers
+# before they ever reach cliphist's persistent history database.
+case "${CLIPBOARD_STATE:-}" in
+    sensitive|clear|nil) exit 0 ;;
+esac
+if command -v wl-paste >/dev/null 2>&1; then
+    mime_types=$(wl-paste --list-types 2>/dev/null || true)
+    if grep -Fxq 'x-kde-passwordManagerHint' <<<"$mime_types"; then
+        exit 0
+    fi
+fi
+exec cliphist store
