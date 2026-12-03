@@ -6,15 +6,20 @@ routing edits through DiffSheet -> config_files_backend.save_config().
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import shlex
+import subprocess
 
 import gi
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import GdkPixbuf, Gio, GLib, Gtk
 
 import config_files_backend as cfg_backend
 import config_structured
 from control_widgets import card_grid, data_row, grid_add, pack, setting_row, status_badge, style, wrap_label
+import gpu_routing_backend as gpu_routing
 from i18n import tr
 import live_probe
 from omni_ui import (
@@ -32,6 +37,19 @@ import panel_configs
 import performance_backend as perf_backend
 import polkit_helper
 import system_tweaks_backend as tweaks
+
+
+def _app_icon_widget(icon_name: str, size: int = 22) -> Gtk.Image:
+    """Create a scaled Gtk.Image from a desktop icon name or absolute path."""
+    if icon_name and os.path.isabs(icon_name) and os.path.isfile(icon_name):
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(icon_name, size, size, True)
+            return Gtk.Image.new_from_pixbuf(pb)
+        except Exception:
+            pass
+    img = Gtk.Image.new_from_icon_name(icon_name or "application-x-executable", Gtk.IconSize.LARGE_TOOLBAR)
+    img.set_pixel_size(size)
+    return img
 
 
 def _read_live_zram_algorithm(st: dict, *, comp_path: Path | None = None) -> str:
@@ -72,6 +90,27 @@ class PerformancePage(Gtk.Box):
         self._earlyoom_extra_args: list[str] = []
         self._earlyoom_avoid_anchored = True
         self._earlyoom_prefer_anchored = True
+        self._gpu_routing_data: dict = {
+            "gpus": [],
+            "has_multi_gpu": False,
+            "igpu": None,
+            "dgpu": None,
+            "apps": [],
+            "custom_count": 0,
+            "stale_waydroid_overrides": [],
+            "waydroid": {"installed": False},
+            "gpu_run_path": str(gpu_routing.default_gpu_run_path()),
+        }
+        self._gpu_filter_custom = False
+        self._gpu_show_all_apps = False
+        self._populating_gpu_apps = False
+        self._waydroid_monitors: list[Gio.FileMonitor] = []
+        self._waydroid_monitor_timer: int | None = None
+        self._waydroid_igpu_btn: Gtk.Button | None = None
+        self._waydroid_dgpu_btn: Gtk.Button | None = None
+        self._waydroid_copy_btn: Gtk.Button | None = None
+        self._waydroid_verify_btn: Gtk.Button | None = None
+        self.connect("destroy", self._cleanup_waydroid_monitors)
 
         self.perf_strip = pack(self, PerformanceQuickStrip(panel))
 
@@ -97,7 +136,7 @@ class PerformancePage(Gtk.Box):
         hw_card = bento_card(tr("POWER & SUBSYSTEM STATUS", "当前性能与子系统状态"),
                              tr("Live state of power-profiles-daemon, GameMode, VRR, PipeWire quantum, and SwayNC DND",
                                 "读取 power-profiles-daemon、GameMode、VRR、PipeWire 缓冲与 SwayNC 勿扰状态"),
-                             icon_name="speedometer-symbolic", live=True, panel=self.panel)
+                             icon_name="power-profile-performance-symbolic", live=True, panel=self.panel)
         self.hw_rows = pack(hw_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         ref_btn = style(Gtk.Button(label=tr("Refresh status", "刷新状态")), "small-button")
         ref_btn.connect("clicked", lambda _: self.refresh())
@@ -155,14 +194,14 @@ class PerformancePage(Gtk.Box):
         cpu_card = bento_card(tr("CPU FREQUENCY & POWER (INTEL_PSTATE / HWP)", "处理器频率与能效（HWP）"),
                               tr("Reads sysfs clock, package temperature, governor, and EPP managed by power-profiles-daemon",
                                  "从 sysfs 读取实时频率、封装温度、调频器及 power-profiles-daemon 管理的 EPP 策略"),
-                              icon_name="cpu-symbolic", live=True, panel=self.panel)
+                              icon_name="application-x-firmware-symbolic", live=True, panel=self.panel)
         self.cpu_rows = pack(cpu_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         grid_add(grid, cpu_card)
 
         sched_card = bento_card(tr("SCHED_EXT (BPF) KERNEL SCHEDULER", "内核 sched_ext 调度器"),
                                 tr("Writes SCX_SCHEDULER in /etc/default/scx and restarts scx.service",
                                    "写入 /etc/default/scx 中的 SCX_SCHEDULER 并重启 scx.service"),
-                                icon_name="utilities-system-monitor-symbolic", live=True,
+                                icon_name="applications-engineering-symbolic", live=True,
                                 requires=("scx-scheds",), panel=self.panel, config_id="sys.scx")
         self.scx_rows = pack(sched_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         scx_choices = list(live_probe.installed_scx_schedulers())
@@ -187,16 +226,67 @@ class PerformancePage(Gtk.Box):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         grid = pack(page, card_grid(wide, 12))
 
+        # Windows-style Per-Application GPU Preference card (XDG user .desktop overrides)
+        self.gpu_pref_card = bento_card(
+            tr("APPLICATION GPU PREFERENCE (IGPU / DGPU)", "应用显卡分配（按软件指定核显或独显）"),
+            tr("Assign individual apps to Power Saving (iGPU) or High Performance (dGPU) via XDG ~/.local/share/applications overrides",
+               "像 Windows 图形设置一样为不同软件指定节能核显或高性能独显，仅写入 ~/.local/share/applications 用户覆写且不修改系统文件"),
+            icon_name="video-display-symbolic", live=True, panel=self.panel,
+        )
+        self.gpu_topology_rows = pack(self.gpu_pref_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
+
+        toolbar = pack(self.gpu_pref_card, Gtk.Box(spacing=8))
+        self.gpu_app_search = pack(toolbar, Gtk.SearchEntry(), True)
+        self.gpu_app_search.set_placeholder_text(tr("Search applications…", "搜索已安装软件名称或标识…"))
+        self.gpu_app_search.connect("search-changed", lambda _e: self._rebuild_gpu_app_rows())
+
+        self.gpu_filter_all_btn = style(Gtk.ToggleButton(label=tr("All", "全部")), "small-button")
+        self.gpu_filter_all_btn.set_active(True)
+        self.gpu_filter_all_btn.connect("toggled", self._on_gpu_filter_toggled, False)
+        pack(toolbar, self.gpu_filter_all_btn)
+
+        self.gpu_filter_custom_btn = style(Gtk.ToggleButton(label=tr("Custom", "已自定义")), "small-button")
+        self.gpu_filter_custom_btn.connect("toggled", self._on_gpu_filter_toggled, True)
+        pack(toolbar, self.gpu_filter_custom_btn)
+
+        gpu_ref_btn = style(Gtk.Button(label=tr("Refresh", "刷新")), "small-button")
+        gpu_ref_btn.connect("clicked", lambda _: self.refresh_gpu_routing())
+        pack(toolbar, gpu_ref_btn)
+
+        self.gpu_reset_all_btn = style(Gtk.Button(label=tr("Reset all", "全部恢复默认")), "small-button")
+        self.gpu_reset_all_btn.set_sensitive(False)
+        self.gpu_reset_all_btn.connect("clicked", lambda _: self._reset_all_gpu_prefs())
+        pack(toolbar, self.gpu_reset_all_btn)
+
+        self.gpu_app_scroll = Gtk.ScrolledWindow()
+        self.gpu_app_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.gpu_app_scroll.set_min_content_height(240)
+        self.gpu_app_scroll.set_max_content_height(360)
+        self.gpu_app_scroll.set_propagate_natural_height(False)
+        self.gpu_app_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.gpu_app_scroll.add(self.gpu_app_rows)
+        pack(self.gpu_pref_card, self.gpu_app_scroll)
+
+        self.gpu_list_footer = pack(self.gpu_pref_card, Gtk.Box(spacing=8))
+        self.waydroid_gpu_box = pack(self.gpu_pref_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
+        self.gpu_cli_box = pack(self.gpu_pref_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
+        pack(self.gpu_pref_card, wrap_label(
+            tr("Changes apply the next time the app starts; already-running processes keep their current GPU until restarted.",
+               "更改将在软件下次启动时生效；已在运行中的进程需重启后才会切换显卡。"),
+            "hint",
+        ))
+        grid_add(grid, self.gpu_pref_card, full_width=True)
+
         gpu_card = bento_card(tr("DISCRETE GPU SENSORS (DRM / XE)", "独立显卡传感器（DRM / xe）"),
                               tr("Reads sysfs GT clock, package/VRAM temperature, power limit, and fan RPM",
                                  "从 sysfs 读取核心频率、核心与显存温度、功耗上限与风扇转速"),
                               icon_name="video-display-symbolic", live=True, panel=self.panel)
         self.gpu_rows = pack(gpu_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         pack(gpu_card, omni_action_grid([
-            (tr("Open nvtop", "打开 nvtop 显卡监控"), "utilities-system-monitor-symbolic",
+            (tr("Open nvtop", "打开 nvtop 显卡监控"), "system-run-symbolic",
              lambda: self.panel.launch_external(run_terminal_command(["nvtop"], title=tr("GPU Monitor (nvtop)", "显卡监控（nvtop）"))),
              ("nvtop",)),
-            (tr("Open System Monitor", "打开系统监控页"), "speedometer-symbolic",
+            (tr("Open System Monitor", "打开系统监控页"), "applications-system-symbolic",
              lambda: self.panel.select_control_tab("monitor")),
         ]))
         grid_add(grid, gpu_card)
@@ -450,6 +540,604 @@ class PerformancePage(Gtk.Box):
             commit=True,
         )
 
+    def _copy_text(self, text: str, label: str):
+        self.panel.work(
+            lambda: subprocess.run(
+                ["wl-copy"], input=text, text=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True,
+            ),
+            lambda _: self.panel.feedback(tr("Copied: ", "已复制：") + label),
+            lambda err: self.panel.feedback(str(err), True),
+            commit=True,
+        )
+
+    def refresh_gpu_routing(self):
+        self.panel.work(gpu_routing.read_routing_summary, self._render_gpu_routing)
+
+    def _on_gpu_filter_toggled(self, btn: Gtk.ToggleButton, custom_only: bool):
+        if self._populating_gpu_apps:
+            return
+        if not btn.get_active():
+            # Keep one of the two filter buttons active at all times.
+            other = self.gpu_filter_all_btn if custom_only else self.gpu_filter_custom_btn
+            if not other.get_active():
+                self._populating_gpu_apps = True
+                btn.set_active(True)
+                self._populating_gpu_apps = False
+            return
+        self._gpu_filter_custom = custom_only
+        self._populating_gpu_apps = True
+        (self.gpu_filter_all_btn if custom_only else self.gpu_filter_custom_btn).set_active(False)
+        self._populating_gpu_apps = False
+        self._rebuild_gpu_app_rows()
+
+    def _gpu_mode_choices(self, current_mode: str = "default") -> list[tuple[str, str]]:
+        gpus = self._gpu_routing_data.get("gpus") or []
+        choices: list[tuple[str, str]] = [
+            ("default", tr("System default", "系统默认")),
+        ]
+        if self._gpu_routing_data.get("igpu") or not gpus:
+            choices.append(("igpu", tr("Power saving (iGPU)", "节能核显（iGPU）")))
+        if self._gpu_routing_data.get("dgpu") or not gpus:
+            choices.append(("dgpu", tr("High performance (dGPU)", "高性能独显（dGPU）")))
+        if len(gpus) > 2:
+            for g in gpus:
+                choices.append((f"pci-{g['pci_slot']}", f"{g['name']} ({g['pci_slot']})"))
+        known_ids = {cid for cid, _ in choices}
+        if current_mode and current_mode not in known_ids:
+            choices.append((current_mode, current_mode))
+        return choices
+
+    def _gpu_mode_label(self, mode: str) -> str:
+        for cid, lbl in self._gpu_mode_choices(mode):
+            if cid == mode:
+                return lbl
+        return mode
+
+    def _on_app_gpu_changed(self, combo: Gtk.ComboBoxText, desktop_id: str, app_name: str):
+        if self._populating_gpu_apps:
+            return
+        mode = combo.get_active_id() or "default"
+        mode_lbl = self._gpu_mode_label(mode)
+
+        def op():
+            ok, msg = gpu_routing.set_app_gpu_preference(desktop_id, mode)
+            if not ok:
+                raise RuntimeError(msg)
+            return gpu_routing.read_routing_summary()
+
+        def done(summary: dict):
+            self._render_gpu_routing(summary)
+            self.panel.feedback(
+                tr("Saved {app} → {mode} (takes effect on next launch)",
+                   "已设置 {app} → {mode}（重启该软件后生效）").format(app=app_name, mode=mode_lbl)
+            )
+
+        self.panel.work(op, done, lambda err: self.panel.feedback(str(err), True), commit=True)
+
+    def _reset_all_gpu_prefs(self):
+        def op():
+            _ok, count = gpu_routing.reset_all_app_preferences()
+            return count, gpu_routing.read_routing_summary()
+
+        def done(res):
+            count, summary = res
+            self._render_gpu_routing(summary)
+            self.panel.feedback(
+                tr("Reset {count} application(s) to system default GPU",
+                   "已将 {count} 个应用恢复为系统默认显卡").format(count=count)
+            )
+
+        self.panel.work(op, done, lambda err: self.panel.feedback(str(err), True), commit=True)
+
+    def _render_gpu_routing(self, data: dict):
+        self._gpu_routing_data = data
+        gpus = data.get("gpus") or []
+        topo_rows: list[tuple[str, str, str]] = []
+        for g in gpus:
+            role_lbl = (
+                tr("High performance (dGPU)", "高性能独显（dGPU）")
+                if g["role"] == "dgpu"
+                else tr("Power saving (iGPU)", "节能核显（iGPU）")
+            )
+            details = [g.get("driver") or "drm"]
+            if g.get("render_node"):
+                details.append(g["render_node"].rsplit("/", 1)[-1])
+            if g.get("connected_outputs"):
+                details.append(",".join(g["connected_outputs"]))
+            else:
+                details.append(tr("Headless", "无直连屏"))
+            topo_rows.append((
+                f"{role_lbl} · {g['name']}",
+                " · ".join(details),
+                "ok" if g.get("is_primary_display") else "info",
+            ))
+        if not topo_rows:
+            topo_rows.append((
+                tr("PCI graphics adapters", "PCI 显卡设备"),
+                tr("None detected", "未检测到"),
+                "warn",
+            ))
+        self._fill_rows(self.gpu_topology_rows, tuple(topo_rows))
+        if len(gpus) == 1:
+            pack(self.gpu_topology_rows, wrap_label(
+                tr("Single PCI GPU detected — preferences remain ready if a second GPU is enabled.",
+                   "当前仅检测到一块 PCI 显卡；启用核显或第二块显卡后即可按应用分流。"),
+                "hint",
+            ))
+            self.gpu_topology_rows.show_all()
+
+        custom_count = int(data.get("custom_count") or 0)
+        self.gpu_filter_custom_btn.set_label(
+            tr("Custom ({n})", "已自定义（{n}）").format(n=custom_count)
+            if custom_count
+            else tr("Custom", "已自定义")
+        )
+        self.gpu_reset_all_btn.set_sensitive(custom_count > 0)
+
+        self._rebuild_gpu_app_rows()
+        self._render_waydroid_gpu(data)
+        self._render_gpu_cli_snippets(data)
+
+    def _cleanup_waydroid_monitors(self, *_args):
+        if self._waydroid_monitor_timer is not None:
+            GLib.source_remove(self._waydroid_monitor_timer)
+            self._waydroid_monitor_timer = None
+        for mon in self._waydroid_monitors:
+            try:
+                mon.cancel()
+            except Exception:
+                pass
+        self._waydroid_monitors.clear()
+
+    def _ensure_waydroid_monitors(self, paths=None):
+        if self._waydroid_monitors:
+            return
+        watch_paths = tuple(paths) if paths is not None else gpu_routing.WAYDROID_WATCH_PATHS
+        events = {
+            Gio.FileMonitorEvent.CHANGED,
+            Gio.FileMonitorEvent.CHANGES_DONE_HINT,
+            Gio.FileMonitorEvent.CREATED,
+            Gio.FileMonitorEvent.DELETED,
+            Gio.FileMonitorEvent.ATTRIBUTE_CHANGED,
+        }
+        moved_in = getattr(Gio.FileMonitorEvent, "MOVED_IN", None)
+        if moved_in is not None:
+            events.add(moved_in)
+
+        def _on_changed(_mon, _file, _other, event_type):
+            if event_type not in events or self.in_destruction():
+                return
+            if self._waydroid_monitor_timer is not None:
+                GLib.source_remove(self._waydroid_monitor_timer)
+            self._waydroid_monitor_timer = GLib.timeout_add(300, self._on_waydroid_files_changed)
+
+        for path in watch_paths:
+            try:
+                p = Path(path)
+                if not p.parent.is_dir():
+                    continue
+                gfile = Gio.File.new_for_path(str(p))
+                mon = gfile.monitor_file(Gio.FileMonitorFlags.NONE, None)
+                mon.connect("changed", _on_changed)
+                self._waydroid_monitors.append(mon)
+            except Exception:
+                pass
+
+    def _on_waydroid_files_changed(self) -> bool:
+        self._waydroid_monitor_timer = None
+        if self.in_destruction():
+            return GLib.SOURCE_REMOVE
+        self.refresh_gpu_routing()
+        return GLib.SOURCE_REMOVE
+
+    def _clean_single_waydroid_override(self, desktop_id: str, app_name: str):
+        def op():
+            ok, msg = gpu_routing.set_app_gpu_preference(desktop_id, "default")
+            if not ok:
+                raise RuntimeError(msg)
+            return gpu_routing.read_routing_summary()
+
+        def done(summary: dict):
+            self._render_gpu_routing(summary)
+            self.panel.feedback(
+                tr("Cleaned ineffective override for {app}", "已清理 {app} 的无效显卡覆写").format(app=app_name)
+            )
+
+        self.panel.work(op, done, lambda err: self.panel.feedback(str(err), True), commit=True)
+
+    def _clean_waydroid_overrides(self):
+        def op():
+            _ok, cleaned = gpu_routing.cleanup_stale_waydroid_overrides()
+            return cleaned, gpu_routing.read_routing_summary()
+
+        def done(res):
+            cleaned, summary = res
+            self._render_gpu_routing(summary)
+            self.panel.feedback(
+                tr("Cleaned {count} stale Waydroid override(s)", "已清理 {count} 项无效 Waydroid 覆写").format(
+                    count=len(cleaned)
+                )
+            )
+
+        self.panel.work(op, done, lambda err: self.panel.feedback(str(err), True), commit=True)
+
+    def _launch_waydroid_gpu_switch(self, target_gpu: dict):
+        cmd = gpu_routing.build_waydroid_gpu_switch_command(target_gpu)
+        term_argv = run_terminal_command(
+            ["bash", "-lc", cmd],
+            title=tr("Waydroid GPU Switch", "切换 Waydroid 显卡"),
+        )
+        self.panel.feedback(tr("Opened terminal to switch Waydroid GPU…", "已打开终端执行 Waydroid 显卡切换…"))
+
+        def op():
+            proc = subprocess.Popen(
+                term_argv,
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            rc = proc.wait()
+            return rc, gpu_routing.read_routing_summary()
+
+        def done(res):
+            rc, summary = res
+            self._render_gpu_routing(summary)
+            wd = summary.get("waydroid") or {}
+            target_node = target_gpu.get("render_node") or ""
+            actual_node = wd.get("drm_device") or ""
+            mismatch = bool(wd.get("config_mismatch"))
+            if target_node and actual_node == target_node and not mismatch:
+                self.panel.feedback(
+                    tr("Waydroid GPU switched to {gpu} ({node})", "Waydroid 容器显卡已切换至 {gpu}（{node}）").format(
+                        gpu=target_gpu.get("name") or target_gpu.get("pci_slot", ""),
+                        node=actual_node.rsplit("/", 1)[-1],
+                    )
+                )
+            elif rc != 0:
+                self.panel.feedback(
+                    tr("Waydroid GPU switch did not complete (exit {code})", "Waydroid 显卡切换未完成（退出码 {code}）").format(
+                        code=rc
+                    ),
+                    True,
+                )
+            else:
+                self.panel.feedback(
+                    tr("Waydroid GPU remains {node} — check terminal output", "Waydroid 容器显卡仍为 {node}，请查看终端输出").format(
+                        node=(actual_node or "—").rsplit("/", 1)[-1]
+                    ),
+                    True,
+                )
+
+        self.panel.work(op, done, lambda err: self.panel.feedback(str(err), True), commit=True)
+
+    def _rebuild_gpu_app_rows(self):
+        self._populating_gpu_apps = True
+        try:
+            for ch in self.gpu_app_rows.get_children():
+                ch.destroy()
+            for ch in self.gpu_list_footer.get_children():
+                ch.destroy()
+
+            apps = list(self._gpu_routing_data.get("apps") or [])
+            query = (self.gpu_app_search.get_text() or "").strip().casefold()
+            filtered: list[dict] = []
+            for app in apps:
+                is_wd = bool(app.get("is_waydroid")) or gpu_routing.is_waydroid_desktop_entry(
+                    app.get("desktop_id", ""),
+                    app.get("orig_exec", ""),
+                    app.get("categories") or (),
+                )
+                is_wd_subapp = is_wd and app.get("desktop_id", "").lower() != "waydroid.desktop"
+                if self._gpu_filter_custom and app["gpu_mode"] == "default":
+                    continue
+                if not query and not self._gpu_filter_custom and is_wd_subapp and app["gpu_mode"] == "default":
+                    continue
+                if query:
+                    haystack = " ".join((
+                        app.get("name", ""),
+                        app.get("name_en", ""),
+                        app.get("desktop_id", ""),
+                        app.get("orig_exec", ""),
+                        " ".join(app.get("categories") or ()),
+                    )).casefold()
+                    if query not in haystack:
+                        continue
+                filtered.append(app)
+
+            if not filtered:
+                msg = (
+                    tr("No apps have a custom GPU preference yet.", "尚未为任何应用设置自定义显卡。")
+                    if self._gpu_filter_custom and not query
+                    else tr("No matching desktop applications.", "未找到匹配的桌面应用。")
+                )
+                pack(self.gpu_app_rows, wrap_label(msg, "hint"))
+                self.gpu_app_rows.show_all()
+                self.gpu_list_footer.show_all()
+                return
+
+            limit = len(filtered) if (self._gpu_show_all_apps or query or self._gpu_filter_custom) else 60
+            visible = filtered[:limit]
+            for app in visible:
+                is_wd = bool(app.get("is_waydroid")) or gpu_routing.is_waydroid_desktop_entry(
+                    app.get("desktop_id", ""),
+                    app.get("orig_exec", ""),
+                    app.get("categories") or (),
+                )
+                info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                info_box._row_expand = True
+                pack(info_box, wrap_label(app["name"], "control-label"))
+
+                row_children: list[Gtk.Widget] = [_app_icon_widget(app.get("icon", "")), info_box]
+                if is_wd:
+                    if app["gpu_mode"] != "default":
+                        sub_txt = (
+                            f"{app['desktop_id']} · "
+                            f"{tr('Ineffective per-app wrapper (uses container GPU)', '无效按应用覆写（实际跟随容器显卡）')}"
+                        )
+                        pack(info_box, wrap_label(sub_txt, "hint"))
+                        row_children.append(status_badge(tr("Stale override", "无效覆写"), "warn"))
+                        clean_btn = style(Gtk.Button(label=tr("Clean override", "清理无效覆写")), "small-button")
+                        clean_btn.set_valign(Gtk.Align.CENTER)
+                        clean_btn.connect(
+                            "clicked",
+                            lambda _b, did=app["desktop_id"], nm=app["name"]: self._clean_single_waydroid_override(did, nm),
+                        )
+                        row_children.append(clean_btn)
+                    else:
+                        sub_txt = (
+                            f"{app['desktop_id']} · "
+                            f"{tr('Managed by Waydroid Container GPU below', '由下方 Waydroid 容器显卡统一管理')}"
+                        )
+                        pack(info_box, wrap_label(sub_txt, "hint"))
+                        row_children.append(status_badge(tr("Container GPU", "容器显卡管理"), "info"))
+                    pack(self.gpu_app_rows, data_row(*row_children))
+                    continue
+
+                sub_txt = app["desktop_id"]
+                if app["gpu_mode"] != "default":
+                    sub_txt = f"{sub_txt} · {tr('Modified', '已指定')}"
+                pack(info_box, wrap_label(sub_txt, "hint"))
+
+                combo = Gtk.ComboBoxText()
+                for cid, lbl in self._gpu_mode_choices(app["gpu_mode"]):
+                    combo.append(cid, lbl)
+                combo.set_active_id(app["gpu_mode"])
+                combo.set_valign(Gtk.Align.CENTER)
+                combo.connect("changed", self._on_app_gpu_changed, app["desktop_id"], app["name"])
+
+                if app["gpu_mode"] == "igpu":
+                    row_children.append(status_badge("iGPU", "info"))
+                elif app["gpu_mode"] == "dgpu":
+                    row_children.append(status_badge("dGPU", "ok"))
+                elif app["gpu_mode"] != "default":
+                    row_children.append(status_badge(app["gpu_mode"], "info"))
+                row_children.append(combo)
+                pack(self.gpu_app_rows, data_row(*row_children))
+
+            if len(filtered) > len(visible):
+                pack(self.gpu_list_footer, wrap_label(
+                    tr("Showing first {shown} of {total} apps — use search to filter",
+                       "当前显示前 {shown} / {total} 个应用，请输入关键词快速筛选").format(
+                        shown=len(visible), total=len(filtered)
+                    ),
+                    "hint",
+                ), True)
+                show_all_btn = style(Gtk.Button(label=tr("Show all ({total})", "显示全部（{total}）").format(total=len(filtered))), "small-button")
+
+                def _expand(_btn):
+                    self._gpu_show_all_apps = True
+                    self._rebuild_gpu_app_rows()
+
+                show_all_btn.connect("clicked", _expand)
+                pack(self.gpu_list_footer, show_all_btn)
+
+            self.gpu_app_rows.show_all()
+            self.gpu_list_footer.show_all()
+        finally:
+            self._populating_gpu_apps = False
+
+    def _render_waydroid_gpu(self, data: dict):
+        for ch in self.waydroid_gpu_box.get_children():
+            ch.destroy()
+        self._waydroid_igpu_btn = None
+        self._waydroid_dgpu_btn = None
+        self._waydroid_copy_btn = None
+        self._waydroid_verify_btn = None
+        wd = data.get("waydroid") or {}
+        if not wd.get("installed"):
+            self.waydroid_gpu_box.set_visible(False)
+            return
+
+        self._ensure_waydroid_monitors()
+        self.waydroid_gpu_box.set_visible(True)
+        row_box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "dep-row")
+        head = Gtk.Box(spacing=8)
+        pack(head, wrap_label(tr("Waydroid Android Container GPU", "Waydroid 安卓容器显卡"), "control-label"), True)
+
+        matched = wd.get("gpu")
+        node_short = (wd.get("drm_device") or "").rsplit("/", 1)[-1]
+        mismatch = bool(wd.get("config_mismatch"))
+        if matched:
+            badge_txt = f"{node_short} · {matched['role'].upper()} · {matched['name']}"
+            badge_kind = "warn" if mismatch else ("ok" if matched["role"] == "dgpu" else "info")
+        elif node_short:
+            badge_txt = node_short
+            badge_kind = "warn" if mismatch else "info"
+        else:
+            badge_txt = tr("Unconfigured", "未配置")
+            badge_kind = "warn"
+        pack(head, status_badge(badge_txt, badge_kind))
+        if mismatch:
+            pack(head, status_badge(tr("Config mismatch", "配置不一致"), "warn"))
+        pack(row_box, head)
+
+        if mismatch:
+            pack(row_box, wrap_label(
+                tr(
+                    "Waydroid config files or pin hook disagree — click a GPU button below to re-sync all files.",
+                    "检测到 Waydroid 配置文件或启动挂钩不一致，请点击下方显卡按钮统一同步。",
+                ),
+                "hint",
+            ))
+
+        stale = list(data.get("stale_waydroid_overrides") or [
+            a["desktop_id"]
+            for a in (data.get("apps") or [])
+            if (
+                a.get("is_waydroid")
+                or gpu_routing.is_waydroid_desktop_entry(
+                    a.get("desktop_id", ""),
+                    a.get("orig_exec", ""),
+                    a.get("categories") or (),
+                )
+            )
+            and a.get("gpu_mode", "default") != "default"
+        ])
+        if stale:
+            stale_row = Gtk.Box(spacing=8)
+            pack(stale_row, status_badge(tr("Stale override", "无效覆写"), "warn"))
+            pack(stale_row, wrap_label(
+                tr(
+                    "Ineffective per-app gpu-run override found on Waydroid desktop entry.",
+                    "检测到 Waydroid 桌面入口存在无效的按应用显卡覆写（对容器无效）。",
+                ),
+                "hint",
+            ), True)
+            clean_all_btn = style(Gtk.Button(label=tr("Clean override", "清理无效覆写")), "small-button")
+            clean_all_btn.connect("clicked", lambda _b: self._clean_waydroid_overrides())
+            pack(stale_row, clean_all_btn)
+            pack(row_box, stale_row)
+
+        verify_dev_cmd = gpu_routing.WAYDROID_VERIFY_DEVICE_CMD
+        verify_gl_cmd = gpu_routing.WAYDROID_VERIFY_RENDERER_CMD
+        pack(row_box, wrap_label(
+            tr(
+                "Waydroid runs in an LXC container using config_nodes / waydroid_base.prop / waydroid.cfg. "
+                "Verify active device with `{dev_cmd}` and GLES/Vulkan renderer with `{gl_cmd}` "
+                "(Niri still composites windows on its own render-drm-device; Intel i915 gt_act_freq_mhz may read 0 between frames due to RC6 power-saving).",
+                "Waydroid 运行在 LXC 容器中，由容器配置统一绑定渲染节点。验证容器设备请运行「{dev_cmd}」，验证 GLES/Vulkan 渲染器请运行「{gl_cmd}」"
+                "（Niri 合成器仍使用自身配置的渲染节点合成画面；i915 核显在帧间隔进入 RC6 节能时 gt_act_freq_mhz 瞬时采样可能为 0，属正常现象）。",
+            ).format(dev_cmd=verify_dev_cmd, gl_cmd=verify_gl_cmd),
+            "hint",
+        ))
+
+        igpu = data.get("igpu")
+        dgpu = data.get("dgpu")
+        active_role = matched["role"] if matched else ""
+        igpu_synced = (active_role == "igpu") and not mismatch
+        dgpu_synced = (active_role == "dgpu") and not mismatch
+
+        btn_row = Gtk.Box(spacing=8)
+        has_btns = False
+        if igpu and igpu.get("render_node"):
+            lbl = tr("Using iGPU", "当前使用核显") if igpu_synced else tr("Switch to iGPU", "切换至核显")
+            igpu_btn = style(Gtk.Button(label=lbl), "small-button" if igpu_synced else "accent-button")
+            if not igpu_synced:
+                igpu_btn.get_style_context().add_class("small-button")
+            igpu_btn.set_sensitive(not igpu_synced)
+            igpu_btn.connect("clicked", lambda _b, g=igpu: self._launch_waydroid_gpu_switch(g))
+            pack(btn_row, igpu_btn)
+            self._waydroid_igpu_btn = igpu_btn
+            has_btns = True
+
+        if dgpu and dgpu.get("render_node"):
+            lbl = tr("Using dGPU", "当前使用独显") if dgpu_synced else tr("Switch to dGPU", "切换至独显")
+            dgpu_btn = style(Gtk.Button(label=lbl), "small-button" if dgpu_synced else "accent-button")
+            if not dgpu_synced:
+                dgpu_btn.get_style_context().add_class("small-button")
+            dgpu_btn.set_sensitive(not dgpu_synced)
+            dgpu_btn.connect("clicked", lambda _b, g=dgpu: self._launch_waydroid_gpu_switch(g))
+            pack(btn_row, dgpu_btn)
+            self._waydroid_dgpu_btn = dgpu_btn
+            has_btns = True
+
+        copy_target = None
+        copy_lbl = tr("Copy command", "复制命令")
+        if igpu_synced and dgpu and dgpu.get("render_node"):
+            copy_target = dgpu
+            copy_lbl = tr("Copy dGPU command", "复制切独显命令")
+        elif dgpu_synced and igpu and igpu.get("render_node"):
+            copy_target = igpu
+            copy_lbl = tr("Copy iGPU command", "复制切核显命令")
+        elif mismatch and matched and matched.get("render_node"):
+            copy_target = matched
+            copy_lbl = tr("Copy sync command", "复制同步命令")
+        elif igpu and igpu.get("render_node"):
+            copy_target = igpu
+            copy_lbl = tr("Copy iGPU command", "复制切核显命令")
+        elif dgpu and dgpu.get("render_node"):
+            copy_target = dgpu
+            copy_lbl = tr("Copy dGPU command", "复制切独显命令")
+
+        if copy_target is not None:
+            copy_cmd = gpu_routing.build_waydroid_gpu_switch_command(copy_target)
+            copy_btn = style(Gtk.Button(label=copy_lbl), "small-button")
+            copy_btn.connect(
+                "clicked",
+                lambda _b, c=copy_cmd: self._copy_text(c, tr("Waydroid GPU switch command", "Waydroid 显卡切换命令")),
+            )
+            pack(btn_row, copy_btn)
+            self._waydroid_copy_btn = copy_btn
+            has_btns = True
+
+        verify_btn = style(Gtk.Button(label=tr("Copy verify command", "复制验证命令")), "small-button")
+        verify_btn.connect(
+            "clicked",
+            lambda _b: self._copy_text(
+                gpu_routing.WAYDROID_VERIFY_COMMAND,
+                tr("Waydroid GPU verify command", "Waydroid 显卡验证命令"),
+            ),
+        )
+        pack(btn_row, verify_btn)
+        self._waydroid_verify_btn = verify_btn
+        has_btns = True
+
+        if has_btns:
+            pack(row_box, btn_row)
+
+        pack(self.waydroid_gpu_box, row_box)
+        self.waydroid_gpu_box.show_all()
+
+    def _render_gpu_cli_snippets(self, data: dict):
+        for ch in self.gpu_cli_box.get_children():
+            ch.destroy()
+        runner = data.get("gpu_run_path") or "~/.config/niri/scripts/gpu-run"
+        # Prefer clean ~/.config/niri/scripts/gpu-run display when under $HOME without shell metachars.
+        home_str = str(Path.home())
+        display_runner = runner
+        if runner.startswith(home_str + "/"):
+            candidate = "~" + runner[len(home_str):]
+            if not any(ch in candidate for ch in " \t'\"$&;|()"):
+                display_runner = candidate
+            else:
+                display_runner = shlex.quote(runner)
+        elif any(ch in runner for ch in " \t'\"$&;|()"):
+            display_runner = shlex.quote(runner)
+
+        pack(self.gpu_cli_box, wrap_label(
+            tr("Steam / CLI launch prefixes (for games launched inside Steam or Lutris)",
+               "Steam 与命令行启动前缀（适用于在 Steam 或 Lutris 内启动的游戏）"),
+            "control-label",
+        ))
+        snippets = (
+            (tr("Force Power Saving (iGPU)", "强制走节能核显（iGPU）"), f"{display_runner} igpu -- %command%"),
+            (tr("Force High Performance (dGPU)", "强制走高性能独显（dGPU）"), f"{display_runner} dgpu -- %command%"),
+        )
+        for title_txt, cmd_txt in snippets:
+            box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3), "dep-row")
+            head = Gtk.Box(spacing=6)
+            pack(head, wrap_label(title_txt, "control-label"), True)
+            copy_btn = style(Gtk.Button(label=tr("Copy", "复制")), "small-button")
+            copy_btn.connect("clicked", lambda _b, c=cmd_txt: self._copy_text(c, c))
+            pack(head, copy_btn)
+            pack(box, head)
+            cmd_lbl = pack(box, wrap_label(cmd_txt, "dep-pkg-name"))
+            cmd_lbl.set_selectable(True)
+            pack(self.gpu_cli_box, box)
+        self.gpu_cli_box.show_all()
+
     def _on_subtab(self, key: str):
         self.stack.set_visible_child_name(key)
 
@@ -470,7 +1158,11 @@ class PerformancePage(Gtk.Box):
             zram = config_structured.zram_live_state(zram_raw)
             eo_raw = cfg_backend.read_config("sys.earlyoom").get("content", "")
             eo = config_structured.earlyoom_live_state(eo_raw)
-            return {"hw": hw, "arc": arc, "zram": zram, "zram_raw": zram_raw, "eo": eo, "eo_raw": eo_raw}
+            routing = gpu_routing.read_routing_summary()
+            return {
+                "hw": hw, "arc": arc, "zram": zram, "zram_raw": zram_raw,
+                "eo": eo, "eo_raw": eo_raw, "routing": routing,
+            }
 
         self.panel.work(_collect, self._render_all)
 
@@ -483,6 +1175,7 @@ class PerformancePage(Gtk.Box):
 
     def _render_all(self, bundle: dict):
         self._render_hw(bundle["hw"])
+        self._render_gpu_routing(bundle["routing"])
         self._render_arc_guard(bundle["arc"])
         self._render_zram(bundle["zram"], bundle["zram_raw"])
         self._render_earlyoom(bundle["eo"], bundle["eo_raw"])

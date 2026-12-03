@@ -120,7 +120,7 @@ class BackupPage(Gtk.Box):
             tr("SYSTEM CONFIGURATION AUDIT (7 LAYERS)", "底层系统配置检查（7 大维度）"),
             tr("Read-only verification of Niri KDL, GPU guards, CPU/PPD, ZRAM, Btrfs, Snapper and package hygiene",
                "只读检查 Niri 配置、显卡驱动保护、性能档位、ZRAM、Btrfs、快照与软件整洁度"),
-            icon_name="emblem-ok-symbolic", live=True, header_extra=audit_hdr,
+            icon_name="object-select-symbolic", live=True, header_extra=audit_hdr,
         )
         self.audit_box = pack(audit_card, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6))
         grid_add(grid, audit_card, full_width=True)
@@ -166,7 +166,7 @@ class BackupPage(Gtk.Box):
             (tr("Export Portable Config", "导出分享配置包"), "document-save-as-symbolic",
              lambda: self.panel.launch_external(run_terminal_command([sys.executable, "-B", export_script],
                                                                      title=tr("Export Portable Config", "导出分享配置包")))),
-            (tr("Run Full Diagnostics", "运行配置完整自检"), "emblem-ok-symbolic",
+            (tr("Run Full Diagnostics", "运行配置完整自检"), "object-select-symbolic",
              lambda: self.panel.launch_external([self.panel.desktop_script(), "check"])),
         ]))
         grid_add(grid, cfg)

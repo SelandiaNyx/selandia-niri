@@ -7,8 +7,8 @@ PAGES = (
     ("quick", "Overview", "系统概览", "view-grid-symbolic", "概览",
      "overview quick home status performance eco balanced gaming wifi bluetooth brightness volume media dnd awake battery eye care 概览 总览 主页 快捷 性能 开关 媒体 音量 亮度 护眼 电池"),
     # 2. Performance & Gaming
-    ("performance", "Performance & Tuning", "性能与调优", "speedometer-symbolic", "性能",
-     "performance profile eco balanced gaming cpu governor epp hwp scx sched_ext gpu drm xe sensors zram swappiness earlyoom 性能 调优 节能 平衡 高性能 调度 显卡 传感器 内存"),
+    ("performance", "Performance & Tuning", "性能与调优", "power-profile-performance-symbolic", "性能",
+     "performance profile eco balanced gaming cpu governor epp hwp scx sched_ext gpu drm xe sensors prime igpu dgpu per app gpu-run zram swappiness earlyoom 性能 调优 节能 平衡 高性能 调度 显卡 显卡分配 核显 独显 传感器 内存"),
     ("gaming", "Gaming & Compatibility", "游戏与兼容层", "input-gaming-symbolic", "性能",
      "gaming gamemode mangohud fps overlay gamescope mangoapp proton wine steam lutris ntsync vulkan waydroid android window rules launch template 游戏 帧率 叠加 调度 兼容层 诊断 启动参数 安卓 窗口规则"),
     # 3. Connectivity
@@ -37,7 +37,7 @@ PAGES = (
     ("capture", "Screenshots, Recording & Clipboard", "截图、录屏与剪贴板", "camera-photo-symbolic", "外观与桌面",
      "screenshot capture grim slurp satty ocr tesseract color picker hyprpicker screen record wf-recorder vaapi replay clipboard cliphist wipe 截图 标注 录屏 回放 识字 取色 剪贴板"),
     # 6. System Ops
-    ("monitor", "System Monitor & Processes", "系统监控与进程", "utilities-system-monitor-symbolic", "系统运维",
+    ("monitor", "System Monitor & Processes", "系统监控与进程", "applications-system-symbolic", "系统运维",
      "monitor cpu memory ram gpu vram disk io network speed ports ss temperature sensors uptime process pid kill terminate 监控 处理器 内存 显卡 温度 传感器 端口 进程 结束"),
     ("services", "Services & Timers", "系统服务与定时任务", "preferences-system-symbolic", "系统运维",
      "systemd user system service daemon timer boot analyze blame restart enable clipboard notifications bar wallpaper 桌面服务 用户服务 系统服务 定时任务 启动耗时 自启"),
@@ -66,7 +66,7 @@ PAGE_KEYS = tuple(item[0] for item in PAGES)
 
 PAGE_SUBTITLES: dict[str, tuple[str, str]] = {
     "quick": ("Performance mode, quick toggles, media playback, live metrics, and common actions", "性能模式、常用开关、媒体播放、实时状态与快捷操作"),
-    "performance": ("Power profiles, automatic game mode, CPU frequency, sched_ext, GPU sensors, ZRAM, and EarlyOOM", "性能档位、自动游戏切换、CPU 频率与 sched_ext、显卡传感器、ZRAM 与 EarlyOOM"),
+    "performance": ("Power profiles, automatic game mode, CPU frequency, sched_ext, per-app GPU preference, GPU sensors, ZRAM, and EarlyOOM", "性能档位、自动游戏切换、CPU 频率与 sched_ext、应用显卡分配、显卡传感器、ZRAM 与 EarlyOOM"),
     "gaming": ("MangoHud visual template, official launch templates, GameMode policy, compatibility diagnostics, Niri rules, and Waydroid", "MangoHud 视觉模板、官方启动参数模板、GameMode 守护策略、兼容层诊断、Niri 游戏规则与 Waydroid"),
     "network": ("Wi-Fi, hotspot, active and saved profiles, Tailscale VPN, session proxy, and DNS/IPv6", "Wi-Fi、热点、活动与已保存连接、Tailscale 组网、会话代理及 DNS/IPv6"),
     "bluetooth": ("Bluetooth adapter power, paired devices, nearby scan, visibility, and boot policy", "蓝牙适配器开关、已配对设备、附近设备扫描、可见性与开机策略"),
@@ -127,6 +127,7 @@ GROUP_LABELS = {
 SETTING_INDEX = (
     ("Performance Mode & Auto Switching", "性能模式与自动切换（节能/平衡/高性能/游戏）", "performance", "profiles", "performance eco balanced gaming auto profile 性能 节能 平衡 高性能 游戏 自动"),
     ("CPU Frequency, HWP & sched_ext", "CPU 频率能效与 sched_ext 调度器", "performance", "cpu", "cpu governor schedutil performance epp hwp scx sched_ext 调度 频率"),
+    ("Per-App GPU Preference (iGPU / dGPU)", "应用显卡分配（按软件指定核显或独显）", "performance", "gpu", "gpu prime igpu dgpu per app graphics preference dri_prime vulkan gpu-run waydroid 应用 显卡 分配 核显 独显 分流"),
     ("Discrete GPU Sensors (DRM / xe)", "独立显卡传感器（DRM / xe）", "performance", "gpu", "gpu drm xe thermal power sensors vram 显卡 温度 传感器"),
     ("ZRAM, Swappiness & EarlyOOM", "ZRAM 压缩内存、Swappiness 与 EarlyOOM", "performance", "memory", "zram swap swappiness earlyoom oom 内存 交换 防卡死"),
     ("MangoHud Visual Template, Launch Templates & GameMode", "MangoHud 视觉模板、官方启动参数与 GameMode 守护策略", "gaming", "overlay", "gamemode mangohud fps overlay gamescope mangoapp launch template 帧率 游戏 叠加 调度 启动参数"),
@@ -141,9 +142,9 @@ SETTING_INDEX = (
     ("Scrcpy Android Mirroring & ADB", "Scrcpy 安卓投屏与 ADB 设备", "remote", "mobile", "scrcpy adb android phone mirror 投屏 手机"),
     ("Display Arrangement, Resolution & Scale", "多屏排列、分辨率、刷新率与缩放", "displays", None, "monitor arrange position scale resolution hz 显示器 排列 缩放 刷新率"),
     ("Night Light & DDC/CI Brightness", "夜间色温与外接显示器 DDC/CI 亮度", "displays", None, "night light kelvin warm ddc brightness 护眼 色温 夜览 亮度"),
-    ("Per-App Volume & Output Routing", "单应用音量、静音与输出设备路由", "sound", "mixer", "app volume mute route sink stream 应用 音量 路由"),
-    ("PipeWire Sample Rate & Quantum", "PipeWire 采样率与低延迟缓冲设置", "sound", "pipewire", "pipewire quantum sample rate latency 采样率 延迟 缓冲"),
-    ("EasyEffects Audio Processing", "EasyEffects 均衡器与音频处理", "sound", "dsp", "easyeffects eq equalizer denoise 均衡器 降噪"),
+    ("Per-App Volume & Output Routing", "单应用音量、静音与输出设备路由", "sound", None, "app volume mute route sink stream 应用 音量 路由"),
+    ("PipeWire Sample Rate & Quantum", "PipeWire 采样率与低延迟缓冲设置", "sound", None, "pipewire quantum sample rate latency 采样率 延迟 缓冲"),
+    ("EasyEffects Audio Processing", "EasyEffects 均衡器与音频处理", "sound", None, "easyeffects eq equalizer denoise 均衡器 降噪"),
     ("Fcitx5 Input Method & Rime", "Fcitx5 输入法与中州韵 Rime", "input", None, "fcitx5 rime pinyin chinese input method 输入法 拼音"),
     ("Keyboard Layout, XKB & Repeat Rate", "键盘布局、XKB 与重复速率", "input", None, "caps ctrl xkb layout repeat keyboard 键盘 布局 重复速率"),
     ("Mouse Pointer & Touchpad Settings", "鼠标指针速度与触控板设置", "input", None, "mouse touchpad pointer accel tap scroll 鼠标 触控板 指针"),
@@ -190,8 +191,8 @@ QUICK_ACTIONS = (
     ("perf:balanced", "Performance Mode: Balanced", "切换性能模式：平衡", "power-profile-balanced-symbolic", "balanced normal 平衡 性能"),
     ("perf:performance", "Performance Mode: Performance", "切换性能模式：高性能", "power-profile-performance-symbolic", "performance max turbo 高性能 性能"),
     ("perf:gaming", "Performance Mode: Gaming", "切换性能模式：游戏", "input-gaming-symbolic", "gaming turbo gamemode 游戏 性能"),
-    ("perf:toggle-auto", "Toggle Automatic Work / Gaming Mode", "开关工作与游戏自动切换", "speedometer-symbolic", "auto dynamic work gaming switch 自动 动态 切换"),
-    ("audit:run", "Run System Configuration Check", "运行系统配置检查", "emblem-ok-symbolic", "audit health check diagnose 检查 排查 底层 系统"),
+    ("perf:toggle-auto", "Toggle Automatic Work / Gaming Mode", "开关工作与游戏自动切换", "power-profile-performance-symbolic", "auto dynamic work gaming switch 自动 动态 切换"),
+    ("audit:run", "Run System Configuration Check", "运行系统配置检查", "object-select-symbolic", "audit health check diagnose 检查 排查 底层 系统"),
     ("defaults:restore", "Restore Safe Default Configuration", "恢复安全默认配置（自动备份）", "edit-undo-symbolic", "default reset restore factory recovery 默认 重置 恢复"),
     ("suite:base", "Install Base Essential Package Suite", "安装基础软件包套件", "system-software-install-symbolic", "install base suite essential 基础包 安装"),
     ("suite:experience_boost", "Install Recommended Add-on Suite", "安装推荐扩展软件包套件", "system-software-install-symbolic", "boost scx satty btop recorder 推荐 扩展 增强"),

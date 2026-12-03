@@ -199,7 +199,16 @@ def candidates(playlist, selection, direction=1, *, choose=None, allowed=lambda 
         remaining = [item for item in items if identity(item) != current_id]
         ordered = []
         while remaining:
-            item = choose(remaining) if choose else random.choices(remaining, weights=[entry.get('weight', 1) for entry in remaining], k=1)[0]
+            if choose:
+                item = choose(remaining)
+            else:
+                weights = [
+                    w if isinstance(w, (int, float)) and not isinstance(w, bool) and w > 0 else 0
+                    for w in (entry.get('weight', 1) for entry in remaining)
+                ]
+                if sum(weights) <= 0:
+                    weights = [1] * len(remaining)
+                item = random.choices(remaining, weights=weights, k=1)[0]
             ordered.append(item); remaining.remove(item)
         return ordered or list(items)
     index = next((index for index, item in enumerate(items) if identity(item) == current_id), -1 if direction > 0 else 0)

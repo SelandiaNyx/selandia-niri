@@ -222,6 +222,8 @@ def resolve_path(spec_id: str, *, base: Path | None = None) -> Path:
 
 
 def list_backups(spec_id: str) -> list[Path]:
+    if not isinstance(spec_id, str) or spec_id not in SPEC_MAP:
+        raise ValueError(f"Unknown configuration spec: {spec_id!r}")
     folder = _backup_root() / spec_id
     if not folder.is_dir():
         return []
@@ -411,6 +413,8 @@ def _validate_spa_json(content: str) -> tuple[bool, str]:
 def validate_content(spec_id: str, content: str, *, base: Path | None = None) -> tuple[bool, str]:
     """Validate edited configuration text BEFORE writing to disk."""
     spec = SPEC_MAP[spec_id]
+    if not isinstance(content, str):
+        return False, tr("Configuration content must be text", "配置内容必须为文本")
     if "\x00" in content:
         return False, tr("Binary null bytes are forbidden", "配置文件不能包含空字节")
 

@@ -725,6 +725,8 @@ def set_swaync_timeout(seconds: int) -> tuple[bool, str]:
         return False, tr("swaync/config.json not found", "未找到 swaync/config.json")
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, tr("swaync/config.json is malformed", "swaync/config.json 格式无效")
         data["timeout"] = sec
         data["timeout-low"] = max(2, sec - 2)
         _atomic_write(cfg_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
@@ -745,7 +747,7 @@ def set_swaync_timeout(seconds: int) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 def _set_ini_section_key(path: Path, section: str, key: str, value: str) -> None:
     """Update or insert ``key=value`` inside ``[section]`` preserving all other lines."""
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
     lines = text.splitlines(keepends=True)
     active = ""
     seen_section = False

@@ -102,60 +102,158 @@ def validate_settings(group, values):
     return result
 
 
-_KDL_TOKEN = re.compile(r'(?P<block>/\*.*?\*/)|(?P<comment>//[^\n]*)|(?P<raw>r(?P<hash>\#*)".*?"(?P=hash))|(?P<string>"(?:\\.|[^"\\])*")|(?P<newline>\n)|(?P<space>[^\S\n]+)|(?P<symbol>[{};])|(?P<word>[^\s{};]+)', re.S)
+def _scan_kdl_string(contents: str, i: int, n: int) -> int:
+    """Return end index after a KDL quoted or raw string starting at ``i``, or ``i`` if none."""
+    ch = contents[i]
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            c = contents[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == '"':
+                return j + 1
+            j += 1
+        return n
+    if ch == "r":
+        j = i + 1
+        while j < n and contents[j] == "#":
+            j += 1
+        if j < n and contents[j] == '"':
+            closing = '"' + ("#" * (j - (i + 1)))
+            end = contents.find(closing, j + 1)
+            return n if end == -1 else end + len(closing)
+    if ch == "#":
+        j = i
+        while j < n and contents[j] == "#":
+            j += 1
+        if j < n and contents[j] == '"':
+            closing = '"' + ("#" * (j - i))
+            end = contents.find(closing, j + 1)
+            return n if end == -1 else end + len(closing)
+    return i
+
+
+def _tokenize_kdl(contents: str) -> list[tuple[str, str, int]]:
+    """Tokenize KDL handling UTF-8 BOM, nested ``/* */`` comments, ``//`` comments, and ``key=string`` props."""
+    if contents.startswith("\ufeff"):
+        contents = contents[1:]
+    tokens: list[tuple[str, str, int]] = []
+    n = len(contents)
+    i = 0
+    line = 1
+    while i < n:
+        ch = contents[i]
+        if ch == "\n":
+            tokens.append(("newline", "\n", line))
+            line += 1
+            i += 1
+            continue
+        if ch in (" ", "\t", "\r"):
+            i += 1
+            continue
+        if contents.startswith("//", i):
+            nl = contents.find("\n", i + 2)
+            i = n if nl == -1 else nl
+            continue
+        if contents.startswith("/*", i):
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if contents.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif contents.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    if contents[i] == "\n":
+                        line += 1
+                    i += 1
+            continue
+        if ch in ("{", "}", ";"):
+            tokens.append(("symbol", ch, line))
+            i += 1
+            continue
+        start_line = line
+        if ch in ('"', "r", "#"):
+            end = _scan_kdl_string(contents, i, n)
+            if end > i:
+                val = contents[i:end]
+                line += val.count("\n")
+                tokens.append(("string" if ch == '"' else "raw", val, start_line))
+                i = end
+                continue
+        tok_start = i
+        while i < n and contents[i] not in (" ", "\t", "\r", "\n", "{", "}", ";"):
+            if contents.startswith("//", i) or contents.startswith("/*", i):
+                break
+            if contents[i] == "=" and i + 1 < n and contents[i + 1] in ('"', "r", "#"):
+                val_end = _scan_kdl_string(contents, i + 1, n)
+                if val_end > i + 1:
+                    i = val_end
+                    break
+            i += 1
+        val = contents[tok_start:i]
+        if val:
+            line += val.count("\n")
+            tokens.append(("word", val, start_line))
+    return tokens
 
 
 def parse_nodes(contents, *, include_lines=False):
     """Read Niri nodes without interpreting their arguments; retain unknown nodes.
 
-    This scanner handles comments, quoted/raw strings and nested blocks. It is
-    deliberately not a KDL validator: the installed Niri parser validates writes.
-    When ``include_lines=True``, every returned node dict also contains a
+    This scanner handles nested block comments, line comments, quoted/raw strings
+    (including ``key="value with spaces"`` / ``key=r#"..."#`` properties) and
+    arbitrarily nested blocks iteratively without hitting Python recursion limits.
+    It is deliberately not a KDL validator: the installed Niri parser validates
+    writes. When ``include_lines=True``, every returned node dict also contains a
     1-based ``line`` integer pointing at the node's first token.
     """
-    tokens = []
-    line = 1
-    for match in _KDL_TOKEN.finditer(contents):
-        kind = match.lastgroup
-        val = match.group()
-        start_line = line
-        if "\n" in val:
-            line += val.count("\n")
-        if kind not in ("space", "block", "comment"):
-            tokens.append((kind, val, start_line))
+    tokens = _tokenize_kdl(contents)
     index = 0
+    n_tokens = len(tokens)
+    root: list[dict] = []
+    stack: list[list[dict]] = [root]
 
-    def parse():
-        nonlocal index
-        nodes = []
-        while index < len(tokens):
-            while index < len(tokens) and tokens[index][1] in ("\n", ";"):
-                index += 1
-            if index >= len(tokens):
-                break
-            if tokens[index][1] == "}":
-                index += 1
-                break
-            head = []
-            node_line = tokens[index][2]
-            while index < len(tokens) and tokens[index][1] not in ("\n", ";", "{", "}"):
-                head.append(tokens[index][1])
-                index += 1
-            children = None
-            if index < len(tokens) and tokens[index][1] == "{":
-                index += 1
-                children = parse()
+    while index < n_tokens:
+        while index < n_tokens and tokens[index][1] in ("\n", ";"):
+            index += 1
+        if index >= n_tokens:
+            break
+        if tokens[index][1] == "}":
+            index += 1
+            if len(stack) > 1:
+                stack.pop()
+            continue
+        head = []
+        node_line = tokens[index][2]
+        while index < n_tokens and tokens[index][1] not in ("\n", ";", "{", "}"):
+            head.append(tokens[index][1])
+            index += 1
+        if index < n_tokens and tokens[index][1] == "{":
+            index += 1
+            children: list[dict] = []
             if head:
                 disabled = head[0] == "/-" or head[0].startswith("/-")
                 if not disabled:
                     entry = {"name": head[0], "head": head, "children": children}
                     if include_lines:
                         entry["line"] = node_line
-                    nodes.append(entry)
-            elif index < len(tokens) and tokens[index][1] not in ("}", "\n", ";"):
-                index += 1
-        return nodes
-    return parse()
+                    stack[-1].append(entry)
+            stack.append(children)
+        elif head:
+            disabled = head[0] == "/-" or head[0].startswith("/-")
+            if not disabled:
+                entry = {"name": head[0], "head": head, "children": None}
+                if include_lines:
+                    entry["line"] = node_line
+                stack[-1].append(entry)
+        elif index < n_tokens and tokens[index][1] not in ("}", "\n", ";"):
+            index += 1
+    return root
 
 
 def _nodes(contents):
@@ -196,13 +294,19 @@ def _configuration_nodes(base):
         active.add(path)
         result = []
         try:
-            nodes = _nodes(path.read_text())
+            nodes = _nodes(path.read_text(encoding="utf-8", errors="replace"))
             for node in nodes:
                 if node["name"] == "include":
                     raw = next((part for part in node["head"][1:] if part.startswith('"')), None)
                     if raw is None:
                         raise RuntimeError(_error("Unsupported include path", "无法读取配置引用路径"))
-                    target = Path(os.path.expanduser(json.loads(raw)))
+                    try:
+                        decoded = json.loads(raw)
+                    except ValueError as error:
+                        raise RuntimeError(_error("Unsupported include path", "无法读取配置引用路径")) from error
+                    if not isinstance(decoded, str) or not decoded or "\x00" in decoded:
+                        raise RuntimeError(_error("Unsupported include path", "无法读取配置引用路径"))
+                    target = Path(os.path.expanduser(decoded))
                     if not target.is_absolute():
                         target = path.parent / target
                     if target.exists() or "optional=true" not in node["head"]:

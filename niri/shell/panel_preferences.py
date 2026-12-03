@@ -9,7 +9,10 @@ from gi.repository import GLib, Gtk
 
 from control_widgets import pack, wrap_label
 import frontend_state
-from i18n import tr
+from i18n import get_language, tr
+
+_WEEKDAYS_EN = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_WEEKDAYS_ZH = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 from language_controls import LanguageSettings
 from omni_ui import (
     DependencyStrip,
@@ -79,9 +82,16 @@ class PreferencesPage(Gtk.Box):
         if getattr(self, "_live_time", None) is None:
             return GLib.SOURCE_REMOVE
         now = datetime.datetime.now()
-        fmt = "%H:%M:%S" if frontend_state.get("prefs.clock_24h", True) else "%I:%M:%S %p"
-        self._live_time.set_text(now.strftime(fmt))
-        self._live_date.set_text(now.strftime("%Y-%m-%d  %A"))
+        zh = get_language() == "zh_CN"
+        if frontend_state.get("prefs.clock_24h", True):
+            time_text = now.strftime("%H:%M:%S")
+        else:
+            hour12 = now.hour % 12 or 12
+            period = ("上午" if now.hour < 12 else "下午") if zh else ("AM" if now.hour < 12 else "PM")
+            time_text = f"{hour12:02d}:{now.minute:02d}:{now.second:02d} {period}"
+        weekday = (_WEEKDAYS_ZH if zh else _WEEKDAYS_EN)[now.weekday()]
+        self._live_time.set_text(time_text)
+        self._live_date.set_text(f"{now:%Y-%m-%d}  {weekday}")
         return GLib.SOURCE_CONTINUE
 
     def resume(self):
@@ -108,6 +118,11 @@ class PreferencesPage(Gtk.Box):
         self.resume()
 
     def cycle_subtab(self, delta: int):
+        subtabs = getattr(self, "subtabs", None)
+        if subtabs is not None:
+            subtabs.cycle(delta)
+            self.resume()
+            return
         keys = [item[0] for item in self.SUBTABS]
         current = self.stack.get_visible_child_name() or keys[0]
         idx = keys.index(current) if current in keys else 0

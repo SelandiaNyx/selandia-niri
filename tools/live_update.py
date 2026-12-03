@@ -92,10 +92,19 @@ class Update:
         return value
 
     def read(self):
-        value = json.loads(self.journal.read_text())
-        if value.get("version") != 1 or value.get("target") != str(self.target) or value.get("state_path") != (str(self.state_path) if self.state_path else None):
+        try:
+            value = json.loads(self.journal.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError("Invalid update journal") from error
+        if (not isinstance(value, dict)
+                or value.get("version") != 1
+                or value.get("target") != str(self.target)
+                or value.get("state_path") != (str(self.state_path) if self.state_path else None)
+                or not isinstance(value.get("files"), list)):
             raise ValueError("Journal does not belong to this project/state")
         for entry in value["files"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("relative"), str):
+                raise ValueError("Invalid update journal entry")
             self.location(entry["relative"])
         return value
 

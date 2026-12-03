@@ -365,7 +365,7 @@ class GamingPage(Gtk.Box):
             tr("NIRI GAME WINDOW RULES (conf/window-rules-games.kdl)", "Niri 游戏窗口规则（window-rules-games.kdl）"),
             tr("Compositor-level per-game fullscreen, floating, and VRR rules (with diff review and niri validate)",
                "合成器级逐游戏全屏、浮动与 VRR 规则（Steam/Lutris 无法替代，保存前自动校验并热重载）"),
-            icon_name="preferences-system-windows-symbolic",
+            icon_name="focus-windows-symbolic",
             live=True,
             requires=("niri",),
             installed_pkgs=pkgs,

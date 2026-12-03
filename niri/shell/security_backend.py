@@ -230,6 +230,8 @@ def add_ufw_rule(action: str, port_spec: str) -> str:
 
 
 def delete_ufw_rule(rule_num: str) -> str:
+    if isinstance(rule_num, bool) or not isinstance(rule_num, (str, int)):
+        raise ValueError(tr("Invalid firewall rule number", "无效的防火墙规则编号"))
     return polkit_helper.ufw_command(["delete", str(rule_num)])
 
 

@@ -197,18 +197,22 @@ def read_locale_conf(path) -> dict[str, str]:
     allowed_keys = {"LANG", *OVERRIDES}
     parsed: dict[str, str] = {}
     try:
-        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return parsed
+    for line in text.splitlines():
+        try:
             fields = shlex.split(line, comments=True)
-            if len(fields) != 1 or "=" not in fields[0]:
-                continue
-            key, value = fields[0].split("=", 1)
-            if key not in allowed_keys or not value:
-                continue
-            pattern = LANGUAGE_LIST_RE if key == "LANGUAGE" else LOCALE_RE
-            if pattern.fullmatch(value):
-                parsed[key] = value
-    except (OSError, ValueError):
-        pass
+        except ValueError:
+            continue
+        if len(fields) != 1 or "=" not in fields[0]:
+            continue
+        key, value = fields[0].split("=", 1)
+        if key not in allowed_keys or not value:
+            continue
+        pattern = LANGUAGE_LIST_RE if key == "LANGUAGE" else LOCALE_RE
+        if pattern.fullmatch(value):
+            parsed[key] = value
     return parsed
 
 

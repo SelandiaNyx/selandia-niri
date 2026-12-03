@@ -37,7 +37,7 @@ MENU_WIDTH = 520
 # The question is None for actions that destroy nothing.
 ACTIONS = (
     ("lock", "system-lock-screen-symbolic", "Lock", "锁屏", None),
-    ("sleep", "system-suspend-symbolic", "Suspend", "睡眠", None),
+    ("sleep", "weather-clear-night-symbolic", "Suspend", "睡眠", None),
     ("logout", "system-log-out-symbolic", "Log out of Niri", "注销 Niri",
      ("Log out of Niri?", "注销 Niri？")),
     ("restart", "system-reboot-symbolic", "Restart", "重启", ("Restart computer?", "重启电脑？")),

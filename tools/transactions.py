@@ -143,8 +143,12 @@ class Transaction:
         if self.path.is_symlink():
             raise RuntimeError("Transaction record is a symbolic link")
         if self.path.exists():
-            self.data = json.loads(self.path.read_text())
-            if (self.data.get("version") != 1 or self.data.get("context") != context
+            try:
+                self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise RuntimeError("Invalid setup transaction record") from error
+            if (not isinstance(self.data, dict)
+                    or self.data.get("version") != 1 or self.data.get("context") != context
                     or self.data.get("phase") not in ("active", "committed")
                     or not isinstance(self.data.get("operations"), list)
                     or not isinstance(self.data.get("id"), str)
@@ -152,18 +156,25 @@ class Transaction:
                     or any(c not in "0123456789abcdef" for c in self.data["id"])):
                 raise RuntimeError("Invalid setup transaction record")
             for operation in self.data["operations"]:
+                if not isinstance(operation, dict):
+                    raise RuntimeError("Invalid setup transaction operation")
                 self._validate(operation)
         else:
             self.data = {"version": 1, "id": uuid.uuid4().hex, "context": context,
                          "phase": "active", "operations": [], "metadata": metadata or {}}
 
     def _validate(self, operation):
+        if not isinstance(operation, dict):
+            raise RuntimeError("Invalid setup transaction operation")
         kind = operation.get("kind")
         names = ("source", "target") if kind == "move" else ("target",)
         if kind not in ("move", "create", "replace"):
             raise RuntimeError("Invalid setup transaction operation")
         for name in names:
-            path = Path(operation[name])
+            raw = operation.get(name)
+            if not isinstance(raw, str):
+                raise RuntimeError("Invalid setup transaction operation")
+            path = Path(raw)
             if not path.is_absolute() or ".." in path.parts or not self.allowed(path):
                 raise RuntimeError("Transaction target is outside managed setup paths: " + str(path))
 

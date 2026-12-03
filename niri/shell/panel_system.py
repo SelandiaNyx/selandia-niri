@@ -19,7 +19,7 @@ from control_widgets import (
     wrap_label,
 )
 from i18n import tr
-from omni_ui import DependencyStrip, bento_card
+from omni_ui import DependencyStrip, bento_card, run_terminal_command
 from page_host import PageEntry
 from panel_support import box, button, label, scroller
 import process_backend
@@ -73,6 +73,33 @@ class SystemPage:
             self.metric_details[key] = pack(metric, wrap_label(tr("Reading…", "读取中…"), "hint"))
             columns = 4 if self.panel_width >= 1220 else 2
             grid.attach(metric, index % columns, index // columns, 1, 1)
+
+        # Dedicated Dual-GPU Live Telemetry Section (dGPU + iGPU side-by-side sparklines)
+        self._gpu_cards = {}
+        self._gpu_card_order = ()
+        self.gpu_live_section = pack(body, box(spacing=8))
+        gpu_hdr = pack(self.gpu_live_section, Gtk.Box(spacing=8))
+        self.gpu_live_heading = pack(
+            gpu_hdr,
+            label(tr("DUAL-GPU LIVE TELEMETRY", "双显卡实时监控"), "section-title"),
+            True,
+        )
+        gpu_pref_btn = style(Gtk.Button(label=tr("Per-App GPU", "应用显卡分配")), "small-button")
+        gpu_pref_btn.connect("clicked", lambda _: self.select_control_tab("performance", subtab="gpu"))
+        pack(gpu_hdr, gpu_pref_btn)
+        gpu_nvtop_btn = style(Gtk.Button(label=tr("sudo nvtop", "提权 nvtop")), "small-button")
+        gpu_nvtop_btn.connect(
+            "clicked",
+            lambda _: self.launch_external(
+                run_terminal_command(
+                    ["sudo", "nvtop"],
+                    title=tr("GPU Monitor (sudo nvtop)", "双显卡进程监控（nvtop）"),
+                )
+            ),
+        )
+        pack(gpu_hdr, gpu_nvtop_btn)
+        self.gpu_live_grid = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True)
+        pack(self.gpu_live_section, self.gpu_live_grid)
 
         # Interactive Process Manager Card
         proc_card = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
@@ -341,8 +368,14 @@ class SystemPage:
                 spark.push(percent)
 
         load = values.get("load_average")
-        metric("cpu", values.get("cpu_percent"),
-               tr("Load ", "负载 ") + " / ".join(f"{value:.2f}" for value in load) if load else unavailable)
+        cpu_info = values.get("cpu") or {}
+        cpu_parts = []
+        if cpu_info.get("frequency_mhz") is not None:
+            freq_mhz = cpu_info["frequency_mhz"]
+            cpu_parts.append(f"{freq_mhz / 1000:.2f} GHz" if freq_mhz >= 1000 else f"{freq_mhz:.0f} MHz")
+        if load:
+            cpu_parts.append(tr("Load ", "负载 ") + " / ".join(f"{value:.2f}" for value in load))
+        metric("cpu", values.get("cpu_percent"), " · ".join(cpu_parts) or unavailable)
         memory = values.get("memory") or {}
         metric("memory", memory.get("percent"),
                f"{format_bytes(memory['used'])} / {format_bytes(memory['total'])}" if memory else unavailable)
@@ -357,10 +390,13 @@ class SystemPage:
             parts = [item.get("name") or "GPU", gpu_activity_text(item)]
             if item.get("temperature") is not None:
                 parts.append(f"{item['temperature']:.0f}°C")
+            if item.get("power_w") is not None:
+                parts.append(f"{item['power_w']:.1f} W")
             if item.get("memory_used") is not None and item.get("memory_total") is not None:
                 parts.append(f"VRAM {format_bytes(item['memory_used'])} / {format_bytes(item['memory_total'])}")
             gpu_lines.append(" · ".join(parts))
         metric("gpu", gpu.get("percent"), "\n".join(gpu_lines) or unavailable)
+        self._render_gpu_live_cards(gpus)
 
         network = values.get("network") or {}
         self.metric_values["download"].set_text(format_rate(network.get("down_bps")))
@@ -384,6 +420,120 @@ class SystemPage:
         else:
             self.sensor_readings.set_text(tr("No temperature sensors", "无温度传感器"))
         self.sensor_detail.set_text(" · ".join(sensors))
+
+    def _render_gpu_live_cards(self, gpus: list[dict]):
+        from metrics import format_bytes, format_percent, gpu_activity_text
+
+        section = getattr(self, "gpu_live_section", None)
+        grid = getattr(self, "gpu_live_grid", None)
+        if section is None or grid is None:
+            return
+        if not gpus:
+            section.set_visible(False)
+            return
+
+        section.set_visible(True)
+        heading = getattr(self, "gpu_live_heading", None)
+        if heading is not None:
+            heading.set_text(
+                tr("DUAL-GPU LIVE TELEMETRY", "双显卡实时监控")
+                if len(gpus) >= 2
+                else tr("GPU LIVE TELEMETRY", "显卡实时监控")
+            )
+
+        ordered = sorted(
+            gpus,
+            key=lambda g: (0 if g.get("role") == "dgpu" else 1, g.get("card") or "", g.get("pci_address") or ""),
+        )
+        keys = tuple(
+            g.get("pci_address") or g.get("card") or f"gpu-{idx}"
+            for idx, g in enumerate(ordered)
+        )
+        if keys != self._gpu_card_order:
+            for ch in grid.get_children():
+                grid.remove(ch)
+                ch.destroy()
+            self._gpu_cards = {}
+            self._gpu_card_order = keys
+            cols = 2 if (len(ordered) >= 2 and getattr(self, "panel_width", 1200) >= 820) else 1
+            for idx, (key, item) in enumerate(zip(keys, ordered)):
+                role = item.get("role") or "dgpu"
+                color = (0.35, 0.88, 0.78) if role == "dgpu" else (0.45, 0.72, 1.0)
+                card_box = box(spacing=6, css="metric-card")
+
+                top = pack(card_box, Gtk.Box(spacing=6))
+                role_badge = status_badge(
+                    tr("dGPU", "独显") if role == "dgpu" else tr("iGPU", "核显"),
+                    "ok" if role == "dgpu" else "info",
+                )
+                pack(top, role_badge)
+                name_lbl = pack(top, wrap_label(item.get("name") or "GPU", "control-label"), True)
+                drv_bits = [b for b in (item.get("driver"), item.get("card")) if b]
+                drv_badge = status_badge(" · ".join(drv_bits) or "drm", "info")
+                pack(top, drv_badge)
+
+                val_lbl = pack(card_box, label("—", "metric-value"))
+                spark = pack(card_box, Sparkline(color, max_points=45, height=34))
+                bar = Gtk.ProgressBar()
+                bar.get_style_context().add_class("metric-progress")
+                pack(card_box, bar)
+                stats_lbl = pack(card_box, wrap_label(tr("Waiting for hardware metrics…", "正在采集显卡实时数据…"), "spec-value"))
+                detail_lbl = pack(card_box, wrap_label("", "hint"))
+
+                grid.attach(card_box, idx % cols, idx // cols, 1, 1)
+                self._gpu_cards[key] = {
+                    "card": card_box,
+                    "name": name_lbl,
+                    "value": val_lbl,
+                    "spark": spark,
+                    "bar": bar,
+                    "stats": stats_lbl,
+                    "detail": detail_lbl,
+                }
+            grid.show_all()
+
+        for key, item in zip(keys, ordered):
+            widgets = self._gpu_cards.get(key)
+            if not widgets:
+                continue
+            pct = item.get("percent")
+            widgets["name"].set_text(item.get("name") or "GPU")
+            widgets["value"].set_text(format_percent(pct))
+            widgets["bar"].set_fraction(max(0.0, min(1.0, pct / 100.0)) if pct is not None else 0.0)
+            widgets["bar"].set_sensitive(pct is not None)
+            widgets["spark"].push(pct)
+
+            stats = []
+            if item.get("freq_mhz") is not None:
+                if item.get("max_freq_mhz") is not None:
+                    stats.append(f"{item['freq_mhz']} / {item['max_freq_mhz']} MHz")
+                else:
+                    stats.append(f"{item['freq_mhz']} MHz")
+            if item.get("temperature") is not None:
+                stats.append(f"{item['temperature']:.0f}°C")
+            if item.get("power_w") is not None:
+                stats.append(f"{item['power_w']:.1f} W")
+            if item.get("fan_rpm") is not None:
+                stats.append(f"{item['fan_rpm']} RPM")
+            if item.get("memory_used") is not None and item.get("memory_total") is not None:
+                stats.append(f"VRAM {format_bytes(item['memory_used'])} / {format_bytes(item['memory_total'])}")
+            widgets["stats"].set_text(" · ".join(stats) or tr("No live sensors reported", "暂无附加传感器数据"))
+
+            if item.get("utilization_source") == "i915-rc6" and pct is not None:
+                gt_map = item.get("rc6_gt_percent") or {}
+                gt_txt = " · ".join(f"{k.upper()} {v:.0f}%" for k, v in gt_map.items())
+                base_lbl = tr("Whole GPU (includes Waydroid / containers)", "整卡活跃（含 Waydroid 与容器负载）")
+                widgets["detail"].set_text(f"{base_lbl} · {gt_txt}" if gt_txt else base_lbl)
+            elif item.get("coverage") == "readable-clients" and pct is not None:
+                eng = item.get("engine_percent") or {}
+                valid_eng = [(k, v) for k, v in eng.items() if v is not None]
+                nonzero = [(k, v) for k, v in valid_eng if v >= 0.5]
+                shown = (nonzero or valid_eng)[:4]
+                eng_txt = " · ".join(f"{k} {v:.0f}%" for k, v in shown)
+                base_lbl = tr("Readable clients", "当前用户可读客户端")
+                widgets["detail"].set_text(f"{base_lbl} · {eng_txt}" if eng_txt else gpu_activity_text(item))
+            else:
+                widgets["detail"].set_text(gpu_activity_text(item))
 
     def refresh_system_info(self):
         if not self.alive or getattr(self, "system_info_busy", None) is None:

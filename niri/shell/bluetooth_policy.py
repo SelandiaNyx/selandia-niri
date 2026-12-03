@@ -67,7 +67,7 @@ def render_policy(source, enabled):
 
 def read_state(*, path=CONFIG):
     path = Path(path)
-    source = path.read_text() if path.exists() else ""
+    source = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
     _lines, _start, _end, options = policy_lines(source)
     return {"auto_enable": options[0][1] if options else True,
             "configured": bool(options), "path": str(path)}

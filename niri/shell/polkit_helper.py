@@ -13,9 +13,10 @@ import subprocess
 from i18n import tr
 
 ENV = dict(os.environ, LC_ALL="C")
-_UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
+_UNIT_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}$")
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
 _PORT_RE = re.compile(r"^(?:[1-9][0-9]{0,4}(?::[1-9][0-9]{0,4})?)$")
+_RULE_NUM_RE = re.compile(r"^[1-9][0-9]*$")
 _ALLOWED_BINARIES = frozenset({
     "systemctl", "hostnamectl", "ufw", "paccache", "pacman", "sysctl", "tailscale",
     "install", "udevadm",
@@ -45,12 +46,20 @@ def available() -> bool:
 
 def run_privileged(argv: list[str], *, timeout: int = 30) -> str:
     """Execute an allow-listed command through pkexec and return stdout."""
-    if not argv or not isinstance(argv[0], str) or os.path.basename(argv[0]) not in _ALLOWED_BINARIES:
+    if (
+        not isinstance(argv, (list, tuple))
+        or not argv
+        or not isinstance(argv[0], str)
+        or "/" in argv[0]
+        or "\\" in argv[0]
+        or argv[0] not in _ALLOWED_BINARIES
+        or any(not isinstance(arg, str) or "\x00" in arg for arg in argv[1:])
+    ):
         raise ValueError(tr("Disallowed privileged command", "不允许的管理员命令"))
     pkexec = shutil.which("pkexec")
     if not pkexec:
         raise RuntimeError(tr("Polkit (pkexec) is not installed", "未安装 Polkit（pkexec）"))
-    binary = shutil.which(argv[0]) if not os.path.isabs(argv[0]) else argv[0]
+    binary = shutil.which(argv[0])
     if not binary:
         raise RuntimeError(tr(f"Command unavailable: {argv[0]}", f"命令不可用：{argv[0]}"))
     result = subprocess.run([pkexec, binary, *argv[1:]], capture_output=True, text=True, env=ENV, timeout=timeout)
@@ -65,7 +74,7 @@ def run_privileged(argv: list[str], *, timeout: int = 30) -> str:
 def systemctl_system(action: str, unit: str, *, now: bool = False) -> str:
     if action not in ("start", "stop", "restart", "enable", "disable"):
         raise ValueError(tr("Unsupported systemd action", "不支持的服务操作"))
-    if not _UNIT_RE.fullmatch(unit):
+    if not isinstance(unit, str) or not _UNIT_RE.fullmatch(unit):
         raise ValueError(tr("Invalid systemd unit name", "无效的 systemd 单元名称"))
     cmd = ["systemctl", action]
     if now and action in ("enable", "disable"):
@@ -83,11 +92,12 @@ def set_sysctl(key: str, value: int) -> str:
     """Apply an allow-listed integer sysctl value live via pkexec."""
     if key not in _ALLOWED_SYSCTL_INT:
         raise ValueError(tr("Disallowed sysctl parameter", "不允许修改该内核参数"))
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(tr("Sysctl value must be an integer", "内核参数值必须为整数"))
     low, high = _ALLOWED_SYSCTL_INT[key]
-    val = int(value)
-    if not (low <= val <= high):
+    if not (low <= value <= high):
         raise ValueError(tr(f"Value out of safe range ({low}..{high})", f"参数超出安全范围（{low}..{high}）"))
-    return run_privileged(["sysctl", "-w", f"{key}={val}"])
+    return run_privileged(["sysctl", "-w", f"{key}={value}"])
 
 
 def apply_sysctl_file(path: str | None = None) -> str:
@@ -114,6 +124,8 @@ def reload_udev_pci() -> str:
 
 
 def tailscale_toggle(enable: bool) -> str:
+    if type(enable) is not bool:
+        raise ValueError(tr("Tailscale state must be boolean", "Tailscale 开关状态必须为布尔值"))
     if enable:
         need_svc = True
         if shutil.which("systemctl"):
@@ -138,20 +150,37 @@ def tailscale_toggle(enable: bool) -> str:
 
 
 def set_hostname(hostname: str) -> str:
+    if not isinstance(hostname, str):
+        raise ValueError(tr("Hostname must use letters, digits and hyphens only", "主机名仅允许字母、数字与连字符"))
     cleaned = hostname.strip()
     if not _HOSTNAME_RE.fullmatch(cleaned):
         raise ValueError(tr("Hostname must use letters, digits and hyphens only", "主机名仅允许字母、数字与连字符"))
     return run_privileged(["hostnamectl", "set-hostname", "--", cleaned])
 
 
+def _valid_port_spec(spec: str) -> bool:
+    if not _PORT_RE.fullmatch(spec):
+        return False
+    parts = [int(p) for p in spec.split(":")]
+    if not all(1 <= p <= 65535 for p in parts):
+        return False
+    if len(parts) == 2 and parts[0] > parts[1]:
+        return False
+    return True
+
+
 def ufw_command(args: list[str]) -> str:
     """Run an allow-listed UFW management command via pkexec."""
-    if not args:
-        raise ValueError(tr("Empty firewall command", "防火墙指令为空"))
+    if (
+        not isinstance(args, (list, tuple))
+        or not args
+        or any(not isinstance(a, str) or "\x00" in a for a in args)
+    ):
+        raise ValueError(tr("Invalid firewall command", "无效的防火墙指令"))
     head = args[0]
-    if head in ("enable", "disable", "reload"):
+    if head in ("enable", "disable", "reload") and len(args) == 1:
         return run_privileged(["ufw", "--force", head])
-    if head == "status" and args[1:] in ([], ["verbose"], ["numbered"]):
+    if head == "status" and list(args[1:]) in ([], ["verbose"], ["numbered"]):
         return run_privileged(["ufw", *args])
     if head == "default" and len(args) == 3 and args[1] in ("allow", "deny", "reject") and args[2] in ("incoming", "outgoing"):
         return run_privileged(["ufw", "default", args[1], args[2]])
@@ -159,13 +188,13 @@ def ufw_command(args: list[str]) -> str:
         spec = args[1].strip().lower()
         if "/" in spec:
             port, proto = spec.split("/", 1)
-            if proto not in ("tcp", "udp") or not _PORT_RE.fullmatch(port):
+            if proto not in ("tcp", "udp") or not _valid_port_spec(port):
                 raise ValueError(tr("Invalid port/protocol rule", "端口或协议格式无效"))
             return run_privileged(["ufw", head, f"{port}/{proto}"])
-        if _PORT_RE.fullmatch(spec):
+        if _valid_port_spec(spec):
             return run_privileged(["ufw", head, spec])
         raise ValueError(tr("Invalid port specification", "端口格式无效"))
-    if head == "delete" and len(args) == 2 and args[1].isdigit() and int(args[1]) >= 1:
+    if head == "delete" and len(args) == 2 and isinstance(args[1], str) and _RULE_NUM_RE.fullmatch(args[1]):
         return run_privileged(["ufw", "--force", "delete", args[1]])
     raise ValueError(tr("Unsupported firewall operation", "不支持的防火墙操作"))
 
@@ -190,10 +219,12 @@ def write_system_config(target_path: str, content: str) -> str:
     """
     import tempfile
 
-    resolved = os.path.normpath(str(target_path))
+    if not isinstance(target_path, str) or "\x00" in target_path:
+        raise ValueError(tr("This system file is protected against direct editing", "该系统文件受安全保护，禁止直接覆写"))
+    resolved = os.path.normpath(target_path)
     if resolved not in _ALLOWED_SYSTEM_CONFIGS:
         raise ValueError(tr("This system file is protected against direct editing", "该系统文件受安全保护，禁止直接覆写"))
-    if "\x00" in content:
+    if not isinstance(content, str) or "\x00" in content:
         raise ValueError(tr("Binary data is not allowed in config files", "配置文件禁止包含二进制空字节"))
 
     try:

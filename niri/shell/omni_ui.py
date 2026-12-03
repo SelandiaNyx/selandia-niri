@@ -1037,7 +1037,7 @@ def run_terminal_command(argv: list[str], *, title: str = "") -> list[str]:
     return [
         sys.executable, "-B", str(BASE / "shell/component_preferences.py"),
         "terminal", "--class", "selandia-settings", "--title", win_title, "--hold",
-        *argv,
+        "--", *argv,
     ]
 
 

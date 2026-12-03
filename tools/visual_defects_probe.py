@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Pixel/layout regression checks on smoke.py's owned, private Wayland display."""
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
-import types
 from functools import lru_cache
 from unittest.mock import patch
 
@@ -297,10 +297,12 @@ def main():
         # Recreate the old page layout from immutable source snapshots. All
         # backend operations remain mocked; BASE stays inside the temporary copy.
         for name in ('wallpaper_controls','panel'):
-            module=types.ModuleType('baseline_'+name)
-            module.__file__=str(ROOT/'niri/shell'/(name+'.py'))
-            source=(ROOT/'.validation/visual-defects-20261010'/('original-'+name+'.py')).read_text()
-            exec(compile(source,module.__file__,'exec'),module.__dict__)
+            snapshot = ROOT/'.validation/visual-defects-20261010'/('original-'+name+'.py')
+            spec = importlib.util.spec_from_file_location('baseline_'+name, snapshot)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f'Unable to load baseline module: {snapshot}')
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
             if name=='wallpaper_controls':sys.modules[name]=module
             else:panel_probe.Panel=module.Panel
     PanelInteractionTests.setUpClass()

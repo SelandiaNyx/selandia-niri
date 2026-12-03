@@ -4,12 +4,25 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
 from i18n import tr
 
 ENV = dict(os.environ, LC_ALL="C")
+_DEV_PATH_RE = re.compile(r"^/dev/(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}$")
+
+
+def _validate_dev_path(dev_path: str) -> str:
+    if (
+        not isinstance(dev_path, str)
+        or len(dev_path) > 256
+        or ".." in dev_path
+        or not _DEV_PATH_RE.fullmatch(dev_path)
+    ):
+        raise ValueError(tr("Invalid block device path", "无效的块设备路径"))
+    return dev_path
 
 
 def _capture(argv: list[str], *, timeout: int = 8) -> str | None:
@@ -116,22 +129,24 @@ def read_disks() -> list[dict]:
 
 
 def mount_partition(dev_path: str) -> str:
+    clean_dev = _validate_dev_path(dev_path)
     if not shutil.which("udisksctl"):
         raise RuntimeError(tr("udisksctl is not installed", "未安装 udisksctl"))
-    res = subprocess.run(["udisksctl", "mount", "-b", dev_path], capture_output=True, text=True, env=ENV, timeout=15)
+    res = subprocess.run(["udisksctl", "mount", "-b", clean_dev], capture_output=True, text=True, env=ENV, timeout=15)
     if res.returncode != 0:
         raise RuntimeError((res.stderr or res.stdout).strip() or tr("Mount failed", "挂载失败"))
     return res.stdout.strip()
 
 
 def unmount_partition(dev_path: str, *, power_off: bool = False) -> str:
+    clean_dev = _validate_dev_path(dev_path)
     if not shutil.which("udisksctl"):
         raise RuntimeError(tr("udisksctl is not installed", "未安装 udisksctl"))
-    res = subprocess.run(["udisksctl", "unmount", "-b", dev_path], capture_output=True, text=True, env=ENV, timeout=15)
+    res = subprocess.run(["udisksctl", "unmount", "-b", clean_dev], capture_output=True, text=True, env=ENV, timeout=15)
     if res.returncode != 0:
         raise RuntimeError((res.stderr or res.stdout).strip() or tr("Unmount failed", "卸载失败"))
     if power_off:
-        subprocess.run(["udisksctl", "power-off", "-b", dev_path], capture_output=True, text=True, env=ENV, timeout=10)
+        subprocess.run(["udisksctl", "power-off", "-b", clean_dev], capture_output=True, text=True, env=ENV, timeout=10)
     return res.stdout.strip()
 
 

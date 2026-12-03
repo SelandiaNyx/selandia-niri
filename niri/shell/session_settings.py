@@ -82,12 +82,16 @@ def load(home, state_path=None):
         raise RuntimeError("Session settings backup is a symbolic link")
     if not path.exists():
         return {"version": 1, "config_home": str(home), "files": {}}
-    data = json.loads(path.read_text())
-    if (data.get("version") != 1 or data.get("config_home") != str(home) or
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Invalid session settings backup") from error
+    if (not isinstance(data, dict) or data.get("version") != 1 or
+            data.get("config_home") != str(home) or
             not isinstance(data.get("files"), dict)):
         raise RuntimeError("Invalid session settings backup")
     for relative, record in data["files"].items():
-        if not managed_relative(relative) or not isinstance(record, dict):
+        if not isinstance(relative, str) or not managed_relative(relative) or not isinstance(record, dict):
             raise RuntimeError("Invalid managed session path")
         checked_path(home, relative)
         for key in ("before", "applied", "pending"):
@@ -97,11 +101,18 @@ def load(home, state_path=None):
                 continue
             value = record[key]
             if value is not None:
+                if not isinstance(value, dict):
+                    raise RuntimeError("Invalid saved session file")
                 if set(value) == {"link"}:
                     if not isinstance(value["link"], str):
                         raise RuntimeError("Invalid saved symbolic link")
                 elif set(value) == {"bytes", "mode"}:
-                    base64.b64decode(value["bytes"], validate=True)
+                    if not isinstance(value["bytes"], str):
+                        raise RuntimeError("Invalid saved session file")
+                    try:
+                        base64.b64decode(value["bytes"], validate=True)
+                    except ValueError as error:
+                        raise RuntimeError("Invalid saved session file") from error
                     if type(value["mode"]) is not int or not 0 <= value["mode"] <= 0o7777:
                         raise RuntimeError("Invalid saved file permissions")
                 else:

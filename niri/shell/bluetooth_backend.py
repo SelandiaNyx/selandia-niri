@@ -1,11 +1,21 @@
 """Pure BlueZ D-Bus backend (zero bluetoothctl dependency): scan, pair, connect, battery."""
 from __future__ import annotations
 
+import re
+
 import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
 from i18n import tr
+
+_BLUEZ_PATH_RE = re.compile(r"^/org/bluez/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*$")
+
+
+def _validate_bluez_path(path: str) -> str:
+    if not isinstance(path, str) or len(path) > 256 or not _BLUEZ_PATH_RE.fullmatch(path):
+        raise ValueError(tr("Invalid BlueZ object path", "无效的蓝牙 D-Bus 对象路径"))
+    return path
 
 
 def _bus():
@@ -13,9 +23,10 @@ def _bus():
 
 
 def _call(path: str, interface: str, method: str, params=None, *, timeout_ms: int = 12000):
+    clean_path = _validate_bluez_path(path)
     try:
         return _bus().call_sync(
-            "org.bluez", path, interface, method,
+            "org.bluez", clean_path, interface, method,
             params, None, Gio.DBusCallFlags.NONE, timeout_ms, None,
         )
     except GLib.Error as error:
@@ -107,6 +118,6 @@ def set_trusted(device_path: str, trusted: bool) -> None:
 
 
 def remove_device(adapter_path: str, device_path: str) -> None:
-    if not adapter_path or not device_path:
-        raise ValueError(tr("Invalid Bluetooth device", "无效的蓝牙设备"))
-    _call(adapter_path, "org.bluez.Adapter1", "RemoveDevice", GLib.Variant("(o)", (device_path,)), timeout_ms=10000)
+    clean_adapter = _validate_bluez_path(adapter_path)
+    clean_device = _validate_bluez_path(device_path)
+    _call(clean_adapter, "org.bluez.Adapter1", "RemoveDevice", GLib.Variant("(o)", (clean_device,)), timeout_ms=10000)

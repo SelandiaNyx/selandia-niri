@@ -12,7 +12,7 @@ from i18n import tr
 import polkit_helper
 
 ENV = dict(os.environ, LC_ALL="C")
-_CONTAINER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
 def _capture(argv: list[str], *, timeout: int = 15) -> tuple[int, str, str]:
@@ -118,7 +118,7 @@ def read_docker_state() -> dict:
 def control_container(name: str, action: str) -> str:
     if action not in ("start", "stop", "restart"):
         raise ValueError(tr("Unsupported container action", "不支持的容器操作"))
-    if not _CONTAINER_RE.fullmatch(name):
+    if not isinstance(name, str) or not _CONTAINER_RE.fullmatch(name):
         raise ValueError(tr("Invalid container identifier", "无效的容器名称"))
     code, out, err = _capture(["docker", action, name], timeout=25)
     if code != 0:

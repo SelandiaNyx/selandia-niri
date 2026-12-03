@@ -222,9 +222,9 @@ class PackagesPage(Gtk.Box):
         pack(maint_card, omni_action_grid([
             (tr("Repair desktop", "修复桌面部署"), "view-refresh-symbolic",
              lambda: self.panel.launch_external([self.panel.desktop_script(), "repair"])),
-            (tr("Install status", "检查安装状态"), "emblem-ok-symbolic",
+            (tr("Install status", "检查安装状态"), "object-select-symbolic",
              lambda: self.panel.launch_external([self.panel.desktop_script(), "status"])),
-            (tr("Full diagnostics", "运行完整自检"), "utilities-system-monitor-symbolic",
+            (tr("Full diagnostics", "运行完整自检"), "applications-system-symbolic",
              lambda: self.panel.launch_external([self.panel.desktop_script(), "check"])),
             (tr("Open terminal", "打开终端"), "utilities-terminal-symbolic",
              lambda: self.panel.launch_external([self.panel.desktop_script(), "launch", "terminal"])),

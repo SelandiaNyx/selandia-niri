@@ -283,6 +283,9 @@ def _load_saved() -> dict:
                 merged["auto_vrr_outputs"] = []
             if not isinstance(merged.get("subsystems_applied"), list):
                 merged["subsystems_applied"] = []
+            for str_key in ("source", "reason", "auto_audio_quantum_override"):
+                if not isinstance(merged.get(str_key), str):
+                    merged[str_key] = DEFAULT_POLICY[str_key]
     except (OSError, ValueError, TypeError):
         pass
     return merged
@@ -1073,8 +1076,9 @@ def bar_payload() -> dict:
     ]
     if st["gamemode_active"]:
         tip_parts.append(tr("GameMode active", "GameMode 运行中"))
-    if st.get("reason"):
-        tip_parts.append(st["reason"])
+    reason = st.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        tip_parts.append(reason.strip())
     tip_parts.append(tr("Click Cycle · Scroll Switch · Right-click Performance · Middle-click Gaming",
                         "左键循环切换 · 滚轮切档 · 右键性能页 · 中键游戏页"))
     return {
@@ -1085,7 +1089,7 @@ def bar_payload() -> dict:
         "perf_desc": st["description"],
         "perf_auto": auto_on,
         "perf_auto_tag": "AUTO" if auto_on else "",
-        "perf_tooltip": " · ".join(tip_parts),
+        "perf_tooltip": " · ".join(str(p) for p in tip_parts if p),
     }
 
 

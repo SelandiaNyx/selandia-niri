@@ -34,10 +34,22 @@ def settings_path():
 
 
 def validate_settings(settings, require_model=False):
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid AI settings / AI 设置无效")
+    raw_endpoint = settings.get("endpoint", DEFAULTS["endpoint"])
+    if not isinstance(raw_endpoint, str) or any(ch in raw_endpoint for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Enter an http(s) server URL / 请输入有效服务地址")
     result = {key: str(settings.get(key, value)).strip() for key, value in DEFAULTS.items()}
     if result["provider"] not in ("ollama", "openai-compatible"):
         raise ValueError("Choose Ollama or OpenAI-compatible / 请选择服务类型")
-    url = parse.urlsplit(result["endpoint"])
+    endpoint = result["endpoint"]
+    if (
+        not endpoint
+        or len(endpoint) > 2048
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in endpoint)
+    ):
+        raise ValueError("Enter an http(s) server URL / 请输入有效服务地址")
+    url = parse.urlsplit(endpoint)
     try:
         loopback = ipaddress.ip_address(url.hostname or "").is_loopback
     except ValueError:
@@ -52,8 +64,10 @@ def validate_settings(settings, require_model=False):
         url.port
     except ValueError as exc:
         raise ValueError("Invalid server port / 服务端口无效") from exc
-    result["endpoint"] = result["endpoint"].rstrip("/")
-    if result["api_key_env"] and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", result["api_key_env"]):
+    result["endpoint"] = endpoint.rstrip("/")
+    if len(result["model"]) > 256 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in result["model"]):
+        raise ValueError("Invalid model name / 模型名称无效")
+    if result["api_key_env"] and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", result["api_key_env"]):
         raise ValueError("Enter an environment variable name, not a key / 请填写环境变量名，而非密钥")
     if require_model and not result["model"]:
         raise ValueError("Choose a model in Settings first / 请先在设置中选择模型")

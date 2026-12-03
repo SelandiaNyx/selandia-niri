@@ -246,7 +246,7 @@ class AppearancePage:
         extra_card = bento_card(tr("ICONS, CURSORS & WINDOW CORNERS", "图标、光标与窗口圆角"),
                                 tr("Syncs GTK3/GTK4 themes and updates Niri window corner radius live",
                                    "同步 GTK3/GTK4 图标与光标主题，并实时更新 Niri 窗口圆角"),
-                                icon_name="preferences-desktop-theme-symbolic", live=True)
+                                icon_name="applications-graphics-symbolic", live=True)
         extra_grid = pack(extra_card, card_grid(wide, 12))
         col_a = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         pack(col_a, omni_combo(self, "appearance.icon_theme", tr("Icon theme", "系统图标包"),

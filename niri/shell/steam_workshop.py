@@ -103,6 +103,22 @@ _CACHE_LOCK = threading.Lock()
 _BROWSE_CACHE: dict[tuple, tuple[float, dict]] = {}
 _DETAILS_CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_TTL_SEC = 240.0
+_ASCII_DIGITS_RE = re.compile(r"^[0-9]{1,32}$")
+
+
+def _is_ascii_digits(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return False
+    return bool(_ASCII_DIGITS_RE.fullmatch(str(value)))
+
+
+def _clean_numeric_id(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    if isinstance(value, str) and any(ch in value for ch in ("\r", "\n", "\x00")):
+        return ""
+    text = str(value).strip()
+    return text if _ASCII_DIGITS_RE.fullmatch(text) else ""
 
 
 class SteamAuthRequiredError(RuntimeError):
@@ -323,8 +339,8 @@ def local_workshop_state(*, libraries: list[Path] | None = None) -> dict:
                 inst_map = _parse_acf_section_items(raw, "WorkshopItemsInstalled")
                 detail_map = _parse_acf_section_items(raw, "WorkshopItemDetails")
                 for wid, info in inst_map.items():
-                    sz = int(info.get("size") or 0) if str(info.get("size", "")).isdigit() else 0
-                    tu = int(info.get("timeupdated") or 0) if str(info.get("timeupdated", "")).isdigit() else 0
+                    sz = int(info.get("size") or 0) if _is_ascii_digits(info.get("size", "")) else 0
+                    tu = int(info.get("timeupdated") or 0) if _is_ascii_digits(info.get("timeupdated", "")) else 0
                     item_path = content_dir / wid
                     installed[wid] = {
                         "id": wid,
@@ -344,7 +360,7 @@ def local_workshop_state(*, libraries: list[Path] | None = None) -> dict:
         if content_dir.is_dir():
             try:
                 for child in content_dir.iterdir():
-                    if child.is_dir() and child.name.isdigit():
+                    if child.is_dir() and _is_ascii_digits(child.name):
                         wid = child.name
                         if wid not in installed:
                             try:
@@ -361,7 +377,7 @@ def local_workshop_state(*, libraries: list[Path] | None = None) -> dict:
         if dl_dir.is_dir():
             try:
                 for child in dl_dir.iterdir():
-                    if child.name.isdigit():
+                    if _is_ascii_digits(child.name):
                         downloading.add(child.name)
             except OSError:
                 pass
@@ -380,7 +396,7 @@ def workshop_id_from_path(path: str | Path) -> str:
     for idx, part in enumerate(parts[:-1]):
         if part == APP_ID and idx > 0 and parts[idx - 1] == "content":
             candidate = parts[idx + 1]
-            if candidate.isdigit():
+            if _is_ascii_digits(candidate):
                 return candidate
     return ""
 
@@ -402,7 +418,7 @@ def _normalize_item(raw: dict, local_state: dict) -> dict:
         "preview_url": str(raw.get("preview_url") or ""),
         "description": str(raw.get("description") or "").strip(),
         "creator": str(raw.get("creator") or ""),
-        "file_size": int(raw.get("file_size") or 0) if str(raw.get("file_size", "")).isdigit() else 0,
+        "file_size": int(raw.get("file_size") or 0) if _is_ascii_digits(raw.get("file_size", "")) else 0,
         "subscriptions": int(raw.get("subscriptions") or 0),
         "favorited": int(raw.get("favorited") or 0),
         "views": int(raw.get("views") or 0),
@@ -420,7 +436,7 @@ def _normalize_item(raw: dict, local_state: dict) -> dict:
 
 
 def fetch_details_batch(wids: list[str], *, local_state: dict | None = None, timeout: float = 12.0) -> list[dict]:
-    clean_ids = [str(w).strip() for w in wids if str(w).strip().isdigit()]
+    clean_ids = [cid for w in wids if (cid := _clean_numeric_id(w))]
     if not clean_ids:
         return []
     local = local_state if local_state is not None else local_workshop_state()
@@ -549,8 +565,11 @@ def _parse_comments_html(html: str) -> list[dict]:
         ts_text = ""
         if ts_el is not None:
             raw_ts = ts_el.get("data-timestamp")
-            if raw_ts and str(raw_ts).isdigit():
-                ts_text = datetime.fromtimestamp(int(raw_ts)).strftime("%Y-%m-%d %H:%M")
+            if raw_ts and _is_ascii_digits(raw_ts):
+                try:
+                    ts_text = datetime.fromtimestamp(int(raw_ts)).strftime("%Y-%m-%d %H:%M")
+                except (OSError, OverflowError, ValueError):
+                    ts_text = ts_el.get("title") or ts_el.get_text(strip=True) or ""
             else:
                 ts_text = ts_el.get("title") or ts_el.get_text(strip=True) or ""
         results.append({
@@ -564,17 +583,21 @@ def _parse_comments_html(html: str) -> list[dict]:
 
 
 def fetch_comments(wid: str, creator_id: str = "", *, start: int = 0, count: int = 20, timeout: float = 10.0) -> dict:
-    wid = str(wid).strip()
-    if not wid.isdigit():
+    clean_wid = _clean_numeric_id(wid)
+    if not clean_wid:
         return {"total": 0, "comments": [], "creator": ""}
-    if not creator_id:
-        items = fetch_details_batch([wid], timeout=timeout)
-        creator_id = items[0]["creator"] if items else ""
-    if not creator_id:
+    if creator_id:
+        clean_creator = _clean_numeric_id(creator_id)
+        if not clean_creator:
+            return {"total": 0, "comments": [], "creator": ""}
+    else:
+        items = fetch_details_batch([clean_wid], timeout=timeout)
+        clean_creator = _clean_numeric_id(items[0]["creator"] if items else "")
+    if not clean_creator:
         return {"total": 0, "comments": [], "creator": ""}
     client, _ = _http_session()
     resp = client.get(
-        COMMENT_RENDER_URL.format(creator=creator_id, wid=wid),
+        COMMENT_RENDER_URL.format(creator=clean_creator, wid=clean_wid),
         params={"start": max(0, int(start)), "count": max(1, min(50, int(count)))},
         timeout=timeout,
     )
@@ -583,35 +606,39 @@ def fetch_comments(wid: str, creator_id: str = "", *, start: int = 0, count: int
     return {
         "total": int(payload.get("total_count") or 0),
         "comments": _parse_comments_html(payload.get("comments_html", "")),
-        "creator": creator_id,
+        "creator": clean_creator,
     }
 
 
 def post_comment(wid: str, creator_id: str, text: str, *, timeout: float = 12.0) -> dict:
-    wid = str(wid).strip()
+    clean_wid = _clean_numeric_id(wid)
     body = str(text or "").strip()
-    if not wid.isdigit():
+    if not clean_wid:
         raise ValueError(tr("Invalid Workshop ID", "无效的创意工坊 ID"))
     if not body:
         raise ValueError(tr("Comment cannot be empty", "评论内容不能为空"))
     if len(body) > 1000:
         raise ValueError(tr("Comment is too long (max 1000 chars)", "评论过长（最多 1000 字）"))
-    if not creator_id:
-        items = fetch_details_batch([wid], timeout=timeout)
-        creator_id = items[0]["creator"] if items else ""
-    if not creator_id:
+    if creator_id:
+        clean_creator = _clean_numeric_id(creator_id)
+        if not clean_creator:
+            raise ValueError(tr("Invalid Workshop creator ID", "无效的创意工坊作者 ID"))
+    else:
+        items = fetch_details_batch([clean_wid], timeout=timeout)
+        clean_creator = _clean_numeric_id(items[0]["creator"] if items else "")
+    if not clean_creator:
         raise RuntimeError(tr("Cannot resolve Workshop creator ID", "无法获取该壁纸作者 ID"))
     client, sess_info = _http_session(require_auth=True)
     resp = client.post(
-        COMMENT_POST_URL.format(creator=creator_id, wid=wid),
+        COMMENT_POST_URL.format(creator=clean_creator, wid=clean_wid),
         data={
             "comment": body,
             "count": 20,
             "sessionid": sess_info["cookies"]["sessionid"],
-            "extended_data": json.dumps({"contributors": [creator_id], "appid": int(APP_ID)}),
+            "extended_data": json.dumps({"contributors": [clean_creator], "appid": int(APP_ID)}),
             "feature2": -1,
         },
-        headers={"Referer": f"https://steamcommunity.com/sharedfiles/filedetails/?id={wid}"},
+        headers={"Referer": f"https://steamcommunity.com/sharedfiles/filedetails/?id={clean_wid}"},
         timeout=timeout,
     )
     if resp.status_code in (401, 403):
@@ -626,23 +653,23 @@ def post_comment(wid: str, creator_id: str, text: str, *, timeout: float = 12.0)
     return {
         "total": int(payload.get("total_count") or 0),
         "comments": _parse_comments_html(payload.get("comments_html", "")),
-        "creator": creator_id,
+        "creator": clean_creator,
     }
 
 
 def _mutate_subscription(url: str, wid: str, *, timeout: float = 12.0) -> dict:
-    wid = str(wid).strip()
-    if not wid.isdigit():
+    clean_wid = _clean_numeric_id(wid)
+    if not clean_wid:
         raise ValueError(tr("Invalid Workshop ID", "无效的创意工坊 ID"))
     client, sess_info = _http_session(require_auth=True)
     resp = client.post(
         url,
         data={
-            "id": wid,
+            "id": clean_wid,
             "appid": APP_ID,
             "sessionid": sess_info["cookies"]["sessionid"],
         },
-        headers={"Referer": f"https://steamcommunity.com/sharedfiles/filedetails/?id={wid}"},
+        headers={"Referer": f"https://steamcommunity.com/sharedfiles/filedetails/?id={clean_wid}"},
         timeout=timeout,
     )
     if resp.status_code in (401, 403):
@@ -657,7 +684,7 @@ def _mutate_subscription(url: str, wid: str, *, timeout: float = 12.0) -> dict:
     if payload.get("success") not in (1, True, None):
         raise RuntimeError(str(payload.get("message") or f"Steam error ({payload.get('success')})"))
     clear_browse_cache()
-    return {"ok": True, "id": wid}
+    return {"ok": True, "id": clean_wid}
 
 
 def subscribe_item(wid: str, *, timeout: float = 12.0) -> dict:
@@ -670,16 +697,30 @@ def unsubscribe_item(wid: str, *, timeout: float = 12.0) -> dict:
 
 def download_preview_image(url: str, *, timeout: float = 10.0) -> Path | None:
     """Download and cache a Steam Workshop preview image/GIF safely on disk."""
-    parsed = urlparse(str(url or "").strip())
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_IMAGE_HOSTS:
+    if not isinstance(url, str) or any(ch in url for ch in ("\r", "\n", "\x00")):
+        return None
+    clean_url = url.strip()
+    if (
+        not clean_url
+        or len(clean_url) > 2048
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in clean_url)
+    ):
+        return None
+    parsed = urlparse(clean_url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname not in ALLOWED_IMAGE_HOSTS
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         return None
     cache = _cache_dir()
     cache.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    key = hashlib.sha256(clean_url.encode("utf-8")).hexdigest()
     target = cache / f"{key}.bin"
     if target.is_file() and target.stat().st_size > 0:
         return target
-    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, stream=True)
+    resp = requests.get(clean_url, headers={"User-Agent": USER_AGENT}, timeout=timeout, stream=True)
     resp.raise_for_status()
     chunks = bytearray()
     for chunk in resp.iter_content(chunk_size=65536):
@@ -709,9 +750,10 @@ def format_size(num_bytes: int) -> str:
 
 
 def open_in_steam(wid: str | None = None) -> bool:
+    clean_wid = _clean_numeric_id(wid) if wid else ""
     url = (
-        f"steam://url/CommunityFilePage/{wid}"
-        if wid and str(wid).isdigit()
+        f"steam://url/CommunityFilePage/{clean_wid}"
+        if clean_wid
         else f"steam://url/SteamWorkshopPage/{APP_ID}"
     )
     opener = shutil.which("xdg-open")

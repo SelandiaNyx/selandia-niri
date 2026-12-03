@@ -11,7 +11,7 @@ import subprocess
 from i18n import tr
 
 ENV = dict(os.environ, LC_ALL="C")
-_UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
+_UNIT_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}$")
 PRIORITIES = {
     "err": "3",
     "warning": "4",
@@ -21,6 +21,10 @@ PRIORITIES = {
 
 def read_logs(*, scope: str = "user", severity: str = "warning", unit: str = "", query: str = "", limit: int = 120) -> list[dict]:
     """Read recent structured journal entries without blocking or shell usage."""
+    if scope not in ("user", "system"):
+        raise ValueError(tr("Unsupported journal scope", "不支持的日志作用域"))
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError(tr("Log limit must be a positive integer", "日志条数上限必须为正整数"))
     if not shutil.which("journalctl"):
         return []
     argv = ["journalctl", "--no-pager", "--output=json", "-n", str(max(20, min(400, limit))), "-b"]
@@ -28,7 +32,7 @@ def read_logs(*, scope: str = "user", severity: str = "warning", unit: str = "",
         argv.append("--user")
     if severity in PRIORITIES:
         argv.extend(["-p", PRIORITIES[severity]])
-    cleaned_unit = unit.strip()
+    cleaned_unit = unit.strip() if isinstance(unit, str) else ""
     if cleaned_unit and _UNIT_RE.fullmatch(cleaned_unit):
         argv.extend(["-u", cleaned_unit])
 
@@ -39,7 +43,7 @@ def read_logs(*, scope: str = "user", severity: str = "warning", unit: str = "",
     if res.returncode != 0 and not res.stdout:
         return []
 
-    needle = query.strip().casefold()
+    needle = query.strip().casefold() if isinstance(query, str) else ""
     entries = []
     for line in res.stdout.splitlines():
         if not line.strip():

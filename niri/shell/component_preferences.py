@@ -84,7 +84,7 @@ def health(event, detail=''):
 def stability():
     records=[];log=path().parent/'component-health.jsonl'
     try:
-        for line in log.read_text().splitlines():
+        for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
             try:
                 record=json.loads(line)
                 if isinstance(record,dict) and not record.get('deliberate_drill'):records.append(record)
@@ -131,7 +131,9 @@ def choose(kind, value, *, restart=True):
 
 
 def choose_many(updates, *, restart=True):
-    if not updates or any(key not in CHOICES or value not in CHOICES[key] for key,value in updates.items()):raise ValueError('component')
+    if (not isinstance(updates, dict) or not updates or
+            any(key not in CHOICES or value not in CHOICES[key] for key, value in updates.items())):
+        raise ValueError('component')
     import session_identity
     socket=os.environ.get('NIRI_SOCKET') if restart and 'bar' in updates else None
     owner=session_identity.peer(socket) if socket else None
@@ -192,10 +194,14 @@ def terminal_command(arguments, *, settings=None, which=shutil.which):
     engine = effective('terminal',settings,which)
     # Preserve literal command argv and window metadata.
     args=list(arguments);flags=[];command=[];index=0
+    if any(not isinstance(item, str) or '\x00' in item for item in args):
+        raise ValueError('terminal argument')
     while index<len(args):
         value=args[index]
         if value=='--':command=args[index+1:];break
-        if value=='--config':index+=2;continue
+        if value=='--config':
+            if index+1>=len(args):raise ValueError(value)
+            index+=2;continue
         if value in ('--title','--class'):
             if index+1>=len(args):raise ValueError(value)
             flags += [value,args[index+1]];index+=2;continue

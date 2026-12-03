@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Launch an application on a chosen GPU (iGPU / dGPU / PCI slot).
+# Used by Control Center per-app GPU preferences (~/.local/share/applications)
+# and Steam / CLI launch options (e.g. ~/.config/niri/scripts/gpu-run igpu -- %command%).
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: gpu-run <igpu|dgpu|auto|pci-0000:xx:xx.x> [--] <command> [args...]
+       gpu-run --list
+       gpu-run --env <igpu|dgpu|pci-0000:xx:xx.x>
+EOF
+}
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+backend="${script_dir}/../shell/gpu_routing_backend.py"
+
+if [[ $# -eq 0 ]]; then
+    usage
+    exit 2
+fi
+
+case "$1" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --list|list)
+        exec python3 -B "$backend" list
+        ;;
+    --env)
+        if [[ $# -lt 2 ]]; then
+            usage
+            exit 2
+        fi
+        exec python3 -B "$backend" env "$2"
+        ;;
+esac
+
+mode="$1"
+shift
+if [[ $# -gt 0 && "$1" == "--" ]]; then
+    shift
+fi
+
+if [[ $# -eq 0 ]]; then
+    usage
+    exit 2
+fi
+
+case "$mode" in
+    auto|default)
+        exec "$@"
+        ;;
+esac
+
+exec python3 -B "$backend" exec "$mode" -- "$@"

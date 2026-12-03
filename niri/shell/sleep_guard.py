@@ -57,9 +57,15 @@ def _units(*components):
 def timers_enabled(*, base=BASE):
     base = Path(base)
     path = base / "swayidle/managed.conf"
-    if not path.exists():
+    if not path.is_file():
         path = base / "swayidle/config"
-    return any(int(match[1]) > 0 for line in path.read_text().splitlines()
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(int(match[1]) > 0 for line in text.splitlines()
                if (match := re.match(r"\s*timeout\s+([0-9]+)\s+", line)))
 
 

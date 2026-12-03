@@ -379,9 +379,12 @@ class ConfigsPage(Gtk.Box):
         if hasattr(self.panel, "nav_back"):
             self.panel.nav_back()
 
-    def select_subtab(self, name: str):
+    def select_subtab(self, name: str | None):
         if name in ("niri", "desktop", "system"):
             self.subtabs.select(name, notify=True)
+
+    def cycle_subtab(self, delta: int):
+        self.subtabs.cycle(delta)
 
     def select_config(
         self,

@@ -58,7 +58,7 @@ class DisplayArrangeCanvas(Gtk.DrawingArea):
         span_x = max(1280, max_x - min_x)
         span_y = max(720, max_y - min_y)
         pad = 24.0
-        scale = min((width - pad * 2) / span_x, (height - pad * 2) / span_y)
+        scale = max(0.01, min((width - pad * 2) / span_x, (height - pad * 2) / span_y))
         ox = (width - span_x * scale) / 2.0 - min_x * scale
         oy = (height - span_y * scale) / 2.0 - min_y * scale
         return scale, ox, oy

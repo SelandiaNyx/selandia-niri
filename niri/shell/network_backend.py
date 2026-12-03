@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ import tempfile
 from i18n import tr
 
 ENV = dict(os.environ, LC_ALL="C")
+_PROFILE_UUID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 
 
 def airplane_state_path() -> Path:
@@ -365,17 +367,47 @@ def _first_wifi_device() -> str:
     return ""
 
 
-def connect_wifi(ssid: str, password: str = "") -> None:
-    ssid = ssid.strip()
-    if not ssid:
-        raise ValueError(tr("Wi-Fi name is empty", "无线网络名称不能为空"))
+def _validate_profile_uuid(uuid: str) -> str:
+    if not isinstance(uuid, str) or not _PROFILE_UUID_RE.fullmatch(uuid):
+        raise ValueError(tr("Invalid network profile UUID", "无效的网络配置 UUID"))
+    return uuid
+
+
+def _validate_ssid(ssid: str, *, empty_msg: str, invalid_msg: str, allow_empty_default: str = "") -> str:
+    if not isinstance(ssid, str):
+        raise ValueError(invalid_msg)
     if any(ch in ssid for ch in ("\n", "\r", "\0")):
-        raise ValueError(tr("Wi-Fi name contains invalid characters", "无线网络名称包含非法字符"))
+        raise ValueError(invalid_msg)
+    clean = ssid.strip()
+    if not clean:
+        if allow_empty_default:
+            return allow_empty_default
+        raise ValueError(empty_msg)
+    if clean.startswith("-") or len(clean.encode("utf-8")) > 64:
+        raise ValueError(invalid_msg)
+    return clean
+
+
+def _validate_wifi_password(password: str, *, min_len: int = 0) -> str:
+    if not isinstance(password, str):
+        raise ValueError(tr("Password must be text", "密码必须为文本"))
+    if any(ch in password for ch in ("\n", "\r", "\0")) or len(password) > 256:
+        raise ValueError(tr("Password cannot contain newline, null, or exceed length limit", "密码包含非法字符或超出长度限制"))
+    if min_len and len(password) < min_len:
+        raise ValueError(tr(f"Hotspot password must be at least {min_len} characters", f"热点密码至少需要 {min_len} 位字符"))
+    return password
+
+
+def connect_wifi(ssid: str, password: str = "") -> None:
+    ssid = _validate_ssid(
+        ssid,
+        empty_msg=tr("Wi-Fi name is empty", "无线网络名称不能为空"),
+        invalid_msg=tr("Wi-Fi name contains invalid characters", "无线网络名称包含非法字符"),
+    )
+    password = _validate_wifi_password(password)
     if not password:
         _run(["device", "wifi", "connect", ssid], timeout=25)
         return
-    if any(ch in password for ch in ("\n", "\r", "\0")):
-        raise ValueError(tr("Password cannot contain newline or null characters", "密码不能包含换行符或空字符"))
 
     existing_uuid = _find_wifi_profile_uuid(ssid)
     key_mgmt = _detect_wifi_key_mgmt(ssid)
@@ -402,25 +434,27 @@ def connect_wifi(ssid: str, password: str = "") -> None:
 
 
 def activate_profile(uuid: str, enabled: bool) -> None:
-    _run(["connection", "up" if enabled else "down", "uuid", uuid], timeout=20)
+    clean_uuid = _validate_profile_uuid(uuid)
+    _run(["connection", "up" if enabled else "down", "uuid", clean_uuid], timeout=20)
 
 
 def forget_profile(uuid: str) -> None:
-    _run(["connection", "delete", "uuid", uuid], timeout=12)
+    clean_uuid = _validate_profile_uuid(uuid)
+    _run(["connection", "delete", "uuid", clean_uuid], timeout=12)
 
 
 def toggle_hotspot(enabled: bool, ssid: str = "Selandia-Hotspot", password: str = "") -> dict:
     if not enabled:
         _run(["connection", "down", "Hotspot"], timeout=12, check=False)
         return {"active": False, "ssid": "", "password": ""}
-    clean_ssid = ssid.strip() or "Selandia-Hotspot"
-    if any(ch in clean_ssid for ch in ("\n", "\r", "\0")):
-        raise ValueError(tr("Hotspot name contains invalid characters", "热点名称包含非法字符"))
+    clean_ssid = _validate_ssid(
+        ssid,
+        empty_msg=tr("Hotspot name is empty", "热点名称不能为空"),
+        invalid_msg=tr("Hotspot name contains invalid characters", "热点名称包含非法字符"),
+        allow_empty_default="Selandia-Hotspot",
+    )
     if password:
-        if len(password) < 8:
-            raise ValueError(tr("Hotspot password must be at least 8 characters", "热点密码至少需要 8 位字符"))
-        if any(ch in password for ch in ("\n", "\r", "\0")):
-            raise ValueError(tr("Password cannot contain newline or null characters", "密码不能包含换行符或空字符"))
+        password = _validate_wifi_password(password, min_len=8)
         wifi_dev = _first_wifi_device()
         _run(["connection", "delete", "id", "Hotspot"], timeout=8, check=False)
         add_argv = ["connection", "add", "type", "wifi"]

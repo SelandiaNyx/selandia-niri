@@ -43,7 +43,7 @@ def list_units(scope: str = "user", *, query: str = "", state_filter: str = "all
         except ValueError:
             pass
 
-    needle = query.strip().casefold()
+    needle = query.strip().casefold() if isinstance(query, str) else ""
     items = []
     for entry in units_raw:
         unit = str(entry.get("unit") or "")
@@ -72,8 +72,12 @@ def list_units(scope: str = "user", *, query: str = "", state_filter: str = "all
 
 def control_unit(scope: str, unit: str, action: str) -> str:
     """Start, stop, restart, enable or disable a user or system unit."""
+    if scope not in ("user", "system"):
+        raise ValueError(tr("Unsupported systemd scope", "不支持的 systemd 作用域"))
     if action not in ("start", "stop", "restart", "enable", "disable"):
         raise ValueError(tr("Unsupported unit action", "不支持的服务动作"))
+    if not isinstance(unit, str) or not polkit_helper._UNIT_RE.fullmatch(unit):
+        raise ValueError(tr("Invalid systemd unit name", "无效的 systemd 单元名称"))
     if scope == "system":
         return polkit_helper.systemctl_system(action, unit)
     res = _systemctl("user", [action, "--", unit], timeout=15)

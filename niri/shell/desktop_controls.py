@@ -469,7 +469,7 @@ class DesktopSettings(SettingsPage):
         anim_card = bento_card(tr("ANIMATIONS & OVERVIEW", "合成器动画与工作区总览"),
                                tr("Updates conf/animations.kdl, checks with niri validate, and reloads live",
                                   "更新 conf/animations.kdl，经配置校验后实时重载"),
-                               icon_name="preferences-desktop-effects-symbolic", live=True,
+                               icon_name="preferences-desktop-multitasking-symbolic", live=True,
                                requires=("niri",), panel=self.panel, config_id="niri.animations")
         pack(anim_card, omni_slider(self.panel, "desktop.anim_speed", tr("Compositor animation speed", "合成器动画速度倍率"), 0.5, 2.0, 0.1, unit="×")[0])
         pack(anim_card, omni_slider(self.panel, "desktop.overview_zoom", tr("Overview workspace zoom", "工作区总览缩放比例"), 35, 80, 5, unit="%")[0])
@@ -478,7 +478,7 @@ class DesktopSettings(SettingsPage):
         rules_card = bento_card(tr("WINDOW RULES (conf/windows*.kdl)", "窗口规则文件（conf/windows*.kdl）"),
                                 tr("General rules in conf/windows.kdl · Game rules in conf/window-rules-games.kdl",
                                    "通用规则位于 conf/windows.kdl，游戏窗口规则位于 conf/window-rules-games.kdl"),
-                                icon_name="preferences-system-windows-symbolic", live=True,
+                                icon_name="focus-windows-symbolic", live=True,
                                 panel=self.panel, config_id=("niri.windows", "niri.games"))
         LIVE.register_strip(
             rules_card, "niri.windows",

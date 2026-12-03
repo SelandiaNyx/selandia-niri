@@ -124,9 +124,14 @@ def parse_network(text: str) -> dict[str, tuple[int, int]]:
 
 
 def format_bytes(value: int | float | None) -> str:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return UNAVAILABLE
-    value = float(value)
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return UNAVAILABLE
+    if not math.isfinite(value):
+        return UNAVAILABLE
     for suffix in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
         if abs(value) < 1024 or suffix == "PiB":
             return f"{value:.0f} {suffix}" if suffix == "B" else f"{value:.1f} {suffix}"
@@ -135,11 +140,20 @@ def format_bytes(value: int | float | None) -> str:
 
 
 def format_rate(value: int | float | None) -> str:
-    return format_bytes(value) + "/s" if value is not None else UNAVAILABLE
+    formatted = format_bytes(value)
+    return formatted + "/s" if formatted != UNAVAILABLE else UNAVAILABLE
 
 
 def format_percent(value: float | None) -> str:
-    return f"{value:.0f}%" if value is not None else UNAVAILABLE
+    if value is None or isinstance(value, bool):
+        return UNAVAILABLE
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return UNAVAILABLE
+    if not math.isfinite(num):
+        return UNAVAILABLE
+    return f"{num:.0f}%"
 
 
 def gpu_activity_text(gpu):
@@ -152,15 +166,23 @@ def gpu_activity_text(gpu):
             'unreadable': tr('GPU clients unavailable', '无法读取 GPU 客户端'),
         }.get(status, tr('Unavailable', '不可用'))
     value = format_percent(gpu['percent'])
+    if gpu.get('utilization_source') == 'i915-rc6':
+        return value + tr(' · whole GPU (RC6)', ' · 整卡活跃（RC6）')
     if gpu.get('coverage') == 'readable-clients':
         return value + tr(' · readable clients, busiest engine', ' · 可读客户端，最忙引擎')
     return value
 
 
 def format_uptime(seconds: float | None) -> str:
-    if seconds is None:
+    if seconds is None or isinstance(seconds, bool):
         return UNAVAILABLE
-    minutes = int(seconds) // 60
+    try:
+        num = float(seconds)
+    except (TypeError, ValueError):
+        return UNAVAILABLE
+    if not math.isfinite(num) or num < 0:
+        return UNAVAILABLE
+    minutes = int(num) // 60
     days, minutes = divmod(minutes, 1440)
     hours, minutes = divmod(minutes, 60)
     return (f"{days}d " if days else "") + f"{hours}h {minutes}m"
@@ -191,6 +213,8 @@ class MetricsSampler:
         self._inventory_cache = {}
         self.gpu_sampler = None
         self.gpu_read_allowed = lambda: True
+        self._previous_i915_rc6 = {}
+        self._previous_gpu_energy = {}
 
     def _cached_inventory(self, key, seconds, load):
         now = self.clock()
@@ -457,9 +481,159 @@ class MetricsSampler:
                                      "celsius": value / 1000 if value is not None else None})
         return readings
 
+    @staticmethod
+    def _classify_gpu_role(vendor_id: str, driver: str | None, address: str | None) -> str:
+        low_v = (vendor_id or "").lower()
+        low_a = (address or "").lower()
+        if low_v == "0x10de" or driver in ("nvidia", "nouveau"):
+            return "dgpu"
+        if low_v == "0x8086":
+            if low_a.startswith("0000:00:02."):
+                return "igpu"
+            if driver == "xe" or (low_a and not low_a.startswith("0000:00:")):
+                return "dgpu"
+            return "igpu"
+        if low_a.startswith("0000:00:"):
+            return "igpu"
+        return "dgpu"
+
+    @staticmethod
+    def _read_gpu_clocks(card: Path, device: Path, driver: str | None) -> tuple[int | None, int | None]:
+        if driver == "xe":
+            freq_dir = device / "tile0/gt0/freq0"
+            act = number(read_text(freq_dir / "act_freq"), 0, 10000)
+            cur = number(read_text(freq_dir / "cur_freq"), 0, 10000)
+            rp0 = number(read_text(freq_dir / "rp0_freq"), 1, 10000)
+            freq = act if (act is not None and act > 0) else cur
+            return (int(round(freq)) if freq is not None else None,
+                    int(round(rp0)) if rp0 is not None else None)
+        if driver == "i915":
+            gt0 = card / "gt/gt0"
+            if gt0.is_dir():
+                act = number(read_text(gt0 / "rps_act_freq_mhz"), 0, 10000)
+                cur = number(read_text(gt0 / "rps_cur_freq_mhz"), 0, 10000)
+                rp0 = number(read_text(gt0 / "rps_RP0_freq_mhz"), 1, 10000)
+            else:
+                act = number(read_text(card / "gt_act_freq_mhz"), 0, 10000)
+                cur = number(read_text(card / "gt_cur_freq_mhz"), 0, 10000)
+                rp0 = number(read_text(card / "gt_RP0_freq_mhz"), 1, 10000)
+            # i915 reports 0 MHz on act_freq during inter-frame RC6 sleep; prefer cur_freq when nonzero.
+            freq = act if (act is not None and act > 0) else (cur if (cur is not None and cur > 0) else act)
+            return (int(round(freq)) if freq is not None else None,
+                    int(round(rp0)) if rp0 is not None else None)
+        return None, None
+
+    @staticmethod
+    def _read_gpu_fan_rpm(device: Path) -> int | None:
+        rpms = [number(read_text(path), 0, 20000) for path in sorted(device.glob("hwmon/hwmon*/fan*_input"))]
+        rpms = [v for v in rpms if v is not None]
+        return int(round(max(rpms))) if rpms else None
+
+    def _sample_gpu_power(self, key: str, device: Path, now: float) -> float | None:
+        hwmons = sorted(device.glob("hwmon/hwmon*"))
+        for hw in hwmons:
+            for pattern in ("power*_average", "power*_input"):
+                for path in sorted(hw.glob(pattern)):
+                    val = number(read_text(path), 0, 2_000_000_000)
+                    if val is not None:
+                        return round(val / 1e6, 1)
+        chosen_energy = None
+        fallback_energy = None
+        for hw in hwmons:
+            for path in sorted(hw.glob("energy*_input")):
+                lbl = read_text(path.with_name(path.name.replace("_input", "_label"))).lower()
+                if lbl == "card":
+                    chosen_energy = path
+                    break
+                if lbl == "pkg" and chosen_energy is None:
+                    chosen_energy = path
+                if fallback_energy is None:
+                    fallback_energy = path
+            if chosen_energy is not None:
+                break
+        energy_path = chosen_energy or fallback_energy
+        if energy_path is None:
+            return None
+        current = number(read_text(energy_path), 0)
+        if current is None:
+            return None
+        prev = self._previous_gpu_energy.get(key)
+        self._previous_gpu_energy[key] = (current, now)
+        if prev is None:
+            return None
+        prev_val, prev_time = prev
+        elapsed = now - prev_time
+        if elapsed <= 0 or elapsed > 30.0 or current < prev_val:
+            return None
+        watts = (current - prev_val) / (elapsed * 1e6)
+        return round(watts, 1) if 0.0 <= watts <= 2000.0 else None
+
+    def _sample_i915_rc6(self, key: str, card: Path, now: float) -> dict | None:
+        """Compute whole-device i915 active duty cycle from unprivileged RC6 residency counters."""
+        paths = {}
+        gt_root = card / "gt"
+        if gt_root.is_dir():
+            for gt_dir in sorted(gt_root.glob("gt[0-9]*"), key=lambda p: p.name):
+                rc6 = gt_dir / "rc6_residency_ms"
+                if rc6.is_file():
+                    paths[gt_dir.name] = rc6
+        if not paths:
+            legacy = card / "power/rc6_residency_ms"
+            if legacy.is_file():
+                paths["gt0"] = legacy
+        if not paths:
+            return None
+        current = {}
+        for gt_name, rc6_path in paths.items():
+            val = number(read_text(rc6_path), 0)
+            if val is not None:
+                current[gt_name] = val
+        if not current:
+            return None
+        prev = self._previous_i915_rc6.get(key)
+        self._previous_i915_rc6[key] = (now, current)
+        if prev is None:
+            return {"percent": None, "gt_percent": {}, "status": "warmup"}
+        prev_time, prev_vals = prev
+        elapsed_ms = (now - prev_time) * 1000.0
+        if elapsed_ms <= 0 or elapsed_ms > 30_000.0:
+            return {"percent": None, "gt_percent": {}, "status": "warmup"}
+        gt_busy = {}
+        for gt_name, cur_val in current.items():
+            if gt_name not in prev_vals:
+                continue
+            delta_ms = cur_val - prev_vals[gt_name]
+            if delta_ms < 0:
+                continue
+            active = max(0.0, min(100.0, 100.0 * (1.0 - delta_ms / elapsed_ms)))
+            gt_busy[gt_name] = round(active, 1)
+        if not gt_busy:
+            return {"percent": None, "gt_percent": {}, "status": "warmup"}
+        return {"percent": max(gt_busy.values()), "gt_percent": gt_busy, "status": "available"}
+
+    def _prime_gpu_hw(self, now: float) -> None:
+        """Capture initial unprivileged i915 RC6 and hwmon energy baselines for active GPUs."""
+        for card in sorted((self.sys / "class/drm").glob("card*")):
+            if not _CARD_RE.fullmatch(card.name):
+                continue
+            device = card / "device"
+            if not device.exists():
+                continue
+            if read_text(device / "power/runtime_status") in ("suspended", "suspending", "resuming"):
+                continue
+            resolved = device.resolve()
+            address = resolved.name if _PCI_ADDR_RE.fullmatch(resolved.name) else card.name
+            driver_path = device / "driver"
+            driver = driver_path.resolve().name if driver_path.exists() else None
+            self._sample_gpu_power(address, device, now)
+            if driver == "i915":
+                self._sample_i915_rc6(address, card, now)
+
     def _gpus(self, *, probe_clients=True):
+        now = self.clock()
         readings, seen, nvidia_paths, pci_readings = [], set(), [], {}
         client_devices, client_readings, nvidia_targets = {}, {}, []
+        i915_rc6_readings = {}
         vendors = {"0x1002": "AMD", "0x8086": "Intel", "0x10de": "NVIDIA"}
         for card in sorted((self.sys / "class/drm").glob("card*")):
             if not _CARD_RE.fullmatch(card.name):
@@ -481,29 +655,53 @@ class MetricsSampler:
                             for path in device.glob("hwmon/hwmon*/temp*_input")]
             temperatures = [value / 1000 for value in temperatures if value is not None]
             driver_path = device / "driver"
+            driver = driver_path.resolve().name if driver_path.exists() else None
+            address = resolved.name if _PCI_ADDR_RE.fullmatch(resolved.name) else None
+            hw_key = address or card.name
+            freq_mhz, max_freq_mhz = (None, None)
+            power_w = None
+            fan_rpm = None
+            if not suspended_card and self.detailed:
+                freq_mhz, max_freq_mhz = self._read_gpu_clocks(card, device, driver)
+                if probe_clients:
+                    power_w = self._sample_gpu_power(hw_key, device, now)
+                fan_rpm = self._read_gpu_fan_rpm(device)
+            elif suspended_card:
+                self._previous_i915_rc6.pop(hw_key, None)
+                self._previous_gpu_energy.pop(hw_key, None)
             reading = {
+                "card": card.name,
+                "pci_address": address,
+                "role": self._classify_gpu_role(vendor_id, driver, address),
                 "name": read_text(device / "product_name") or
                         (self._pci_name(vendor_id, device_id) if self.detailed else None) or f"{vendor} · {card.name}",
                 "percent": None if suspended_card else number(read_text(device / "gpu_busy_percent"), 0, 100),
                 "temperature": max(temperatures) if temperatures else None,
                 "memory_used": None if suspended_card else number(read_text(device / "mem_info_vram_used"), 0),
                 "memory_total": None if suspended_card else number(read_text(device / "mem_info_vram_total"), 0),
+                "freq_mhz": freq_mhz,
+                "max_freq_mhz": max_freq_mhz,
+                "power_w": power_w,
+                "fan_rpm": fan_rpm,
                 "source": vendor,
-                "driver": driver_path.resolve().name if driver_path.exists() else None,
+                "driver": driver,
                 "pci_id": (vendor_id + ":" + device_id) if device_id else None,
                 "status": "suspended" if suspended_card else "available",
             }
             reading['utilization_source'] = 'sysfs' if reading['percent'] is not None else None
             reading['coverage'] = 'whole-device' if reading['percent'] is not None else None
             readings.append(reading)
-            address = resolved.name
-            if _PCI_ADDR_RE.fullmatch(address):
+            if address is not None:
                 pci_readings[tuple(int(part, 16) for part in _PCI_SPLIT_RE.split(address))] = reading
                 if vendor == "NVIDIA":
                     nvidia_targets.append((address, device, reading))
                 if probe_clients and self.detailed and reading['percent'] is None and reading['driver'] in ('i915', 'xe', 'amdgpu'):
                     client_devices[address] = device
                     client_readings[address] = reading
+            if probe_clients and self.detailed and not suspended_card and reading['percent'] is None and driver == 'i915':
+                rc6 = self._sample_i915_rc6(hw_key, card, now)
+                if rc6 is not None:
+                    i915_rc6_readings[hw_key] = (reading, rc6)
         # Detailed System-page sampling only. Decorative bar/Quick sampling must
         # neither scan /proc clients nor wake a discrete GPU for telemetry.
         if client_devices and self.gpu_read_allowed():
@@ -518,6 +716,18 @@ class MetricsSampler:
                                discovery_complete=values.get('discovery_complete'),
                                inaccessible_processes=values.get('inaccessible_processes'),
                                unreadable_descriptors=values.get('unreadable_descriptors'))
+        # Apply whole-device i915 RC6 utilization (covers unprivileged containers/Waydroid too).
+        for _hw_key, (reading, rc6) in i915_rc6_readings.items():
+            reading["rc6_gt_percent"] = rc6["gt_percent"]
+            if rc6["percent"] is not None:
+                reading["percent"] = rc6["percent"]
+                reading["utilization_source"] = "i915-rc6"
+                reading["coverage"] = "whole-device"
+                reading["status"] = "available"
+            elif reading.get("percent") is None and reading.get("status") != "suspended":
+                reading["status"] = "warmup"
+                reading["utilization_source"] = "i915-rc6"
+                reading["coverage"] = "whole-device"
         # A query without --id visits every NVIDIA card, including sleeping ones.
         # Keep that legacy fallback only when sysfs exposes no NVIDIA device.
         if not self.nvidia_command:
@@ -583,9 +793,13 @@ class MetricsSampler:
         """
         if self.gpu_sampler is not None:
             self.gpu_sampler.reset()
+        self._previous_i915_rc6.clear()
+        self._previous_gpu_energy.clear()
         self.previous_cpu = parse_cpu(read_text(self.proc / "stat"))
         self.previous_time = self.clock()
         self._network(self.previous_time)
+        if self.detailed:
+            self._prime_gpu_hw(self.previous_time)
 
     def inventory_sample(self) -> dict:
         """Static + coarse inventory for system_info without scanning /proc processes or DRM clients."""

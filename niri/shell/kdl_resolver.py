@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ from i18n import tr
 BASE = Path(__file__).resolve().parent.parent
 
 _RAW_STRING_RE = re.compile(r'^r(#*)"(.*)"\1$', re.S)
+_RAW_V2_STRING_RE = re.compile(r'^(#+)"(.*)"\1$', re.S)
 
 # Static relative-path -> config_files_backend spec_id map (augmented dynamically when available).
 _REL_TO_SPEC_ID: dict[str, str] = {
@@ -51,13 +53,16 @@ def decode_kdl_atom(token: str):
         return False
     if token == "null":
         return None
-    raw_m = _RAW_STRING_RE.match(token)
+    raw_m = _RAW_STRING_RE.match(token) or _RAW_V2_STRING_RE.match(token)
     if raw_m:
         return raw_m.group(2)
     try:
-        return json.loads(token)
+        val = json.loads(token)
     except ValueError:
         return token
+    if isinstance(val, float) and not math.isfinite(val):
+        return token
+    return val
 
 
 def extract_node_value(node: dict):
@@ -75,7 +80,7 @@ def extract_node_value(node: dict):
     positional = []
     props: dict[str, object] = {}
     for tok in args:
-        if "=" in tok and not tok.startswith(('"', "r#", 'r"')):
+        if "=" in tok and not tok.startswith(('"', "r#", 'r"', "#")):
             k, v = tok.split("=", 1)
             props[k] = decode_kdl_atom(v)
         else:
@@ -205,7 +210,7 @@ class KdlIndex:
                         if raw is None:
                             continue
                         inc_str = decode_kdl_atom(raw)
-                        if not isinstance(inc_str, str) or not inc_str:
+                        if not isinstance(inc_str, str) or not inc_str or "\x00" in inc_str:
                             continue
                         target = Path(os.path.expanduser(inc_str))
                         if not target.is_absolute():

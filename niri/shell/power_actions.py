@@ -27,6 +27,8 @@ def blocked_reason(*, status=sleep_guard.status):
     """Return why sleep must not be requested, or None when it may proceed."""
     try:
         state = status()
+        if not isinstance(state, dict):
+            raise TypeError("invalid sleep-protection state")
     except Exception as error:
         return tr("The sleep-protection state could not be read, so sleep was not requested. ",
                   "无法读取睡眠保护状态，因此未发出睡眠请求。") + str(error)

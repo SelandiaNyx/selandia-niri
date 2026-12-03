@@ -6,7 +6,9 @@ so validation, user-space backups, Polkit writes, and live reloads stay unified.
 """
 from __future__ import annotations
 
+import ast
 import configparser
+import math
 import os
 from pathlib import Path
 import re
@@ -109,24 +111,80 @@ def zram_render(data: dict, orig_text: str = "") -> str:
     return "\n".join(out_lines).rstrip("\n") + "\n"
 
 
+def _eval_zram_ast(node: ast.AST, ram: float, depth: int = 0) -> float:
+    if depth > 16:
+        raise ValueError("expression too deeply nested")
+    if isinstance(node, ast.Expression):
+        return _eval_zram_ast(node.body, ram, depth + 1)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise ValueError("invalid constant")
+        val = float(node.value)
+        if not math.isfinite(val):
+            raise ValueError("non-finite constant")
+        return val
+    if isinstance(node, ast.Name):
+        if node.id == "ram":
+            return ram
+        raise ValueError("unknown identifier")
+    if isinstance(node, ast.UnaryOp):
+        operand = _eval_zram_ast(node.operand, ram, depth + 1)
+        if isinstance(node.op, ast.UAdd):
+            return +operand
+        if isinstance(node.op, ast.USub):
+            return -operand
+        raise ValueError("unsupported unary operator")
+    if isinstance(node, ast.BinOp):
+        left = _eval_zram_ast(node.left, ram, depth + 1)
+        right = _eval_zram_ast(node.right, ram, depth + 1)
+        if isinstance(node.op, ast.Add):
+            res = left + right
+        elif isinstance(node.op, ast.Sub):
+            res = left - right
+        elif isinstance(node.op, ast.Mult):
+            res = left * right
+        elif isinstance(node.op, ast.Div):
+            if right == 0:
+                raise ZeroDivisionError("division by zero")
+            res = left / right
+        elif isinstance(node.op, ast.FloorDiv):
+            if right == 0:
+                raise ZeroDivisionError("division by zero")
+            res = left // right
+        else:
+            raise ValueError("unsupported binary operator")
+        if not math.isfinite(res):
+            raise ValueError("non-finite result")
+        return res
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.func.id not in ("min", "max"):
+            raise ValueError("unsupported call")
+        if node.keywords or not node.args or len(node.args) > 8:
+            raise ValueError("invalid call arguments")
+        args = [_eval_zram_ast(arg, ram, depth + 1) for arg in node.args]
+        return min(args) if node.func.id == "min" else max(args)
+    raise ValueError("unsupported expression syntax")
+
+
 def zram_eval_size_mib(expr: str, mem_total_mib: int) -> int | None:
     """Evaluate common ``zram-size`` expressions (MiB integer or ``ram / N``, ``min(...)``)."""
+    if not isinstance(expr, str):
+        return None
     cleaned = expr.strip()
-    if not cleaned:
+    if not cleaned or len(cleaned) > 128:
         return None
-    if re.fullmatch(r"\d+", cleaned):
-        return int(cleaned)
-    # Safe expression evaluator restricted to ram, numbers, +, -, *, /, min, max, parentheses.
-    if not re.fullmatch(r"[0-9.\s+\-*/(),a-zA-Z]+", cleaned):
-        return None
-    tokens = re.findall(r"[a-zA-Z]+", cleaned)
-    if any(t not in ("ram", "min", "max") for t in tokens):
+    if re.fullmatch(r"[0-9]{1,12}", cleaned):
+        val = int(cleaned)
+        return val if val > 0 else None
+    # Safe AST arithmetic evaluator restricted to ram, numbers, +, -, *, /, //, min, max.
+    if "**" in cleaned or not re.fullmatch(r"[0-9.\s+\-*/(),a-zA-Z]+", cleaned):
         return None
     try:
-        val = eval(cleaned, {"__builtins__": {}}, {"ram": float(mem_total_mib), "min": min, "max": max})
-        if isinstance(val, (int, float)) and val > 0:
+        tree = ast.parse(cleaned, mode="eval")
+        val = _eval_zram_ast(tree, float(mem_total_mib))
+        if math.isfinite(val) and 0 < val <= 1_000_000_000:
             return int(round(val))
-    except Exception:
+    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
         return None
     return None
 
@@ -876,44 +934,153 @@ def games_rules_parse(text: str) -> list[dict]:
     return rules
 
 
+def _skip_kdl_comment(text: str, i: int, n: int) -> int:
+    """Advance past a KDL ``//`` line comment or nested ``/* ... */`` block comment."""
+    if text.startswith("//", i):
+        nl = text.find("\n", i + 2)
+        return n if nl == -1 else nl
+    if text.startswith("/*", i):
+        i += 2
+        depth = 1
+        while i < n and depth > 0:
+            if text.startswith("/*", i):
+                depth += 1
+                i += 2
+            elif text.startswith("*/", i):
+                depth -= 1
+                i += 2
+            else:
+                i += 1
+        return i
+    return i
+
+
+def _skip_kdl_string(text: str, i: int, n: int) -> int:
+    """Advance past a KDL quoted string or raw string (``r#*"..."#*`` or ``#+"..."#+``)."""
+    ch = text[i]
+    if ch == '"':
+        i += 1
+        while i < n:
+            c = text[i]
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                return i + 1
+            i += 1
+        return n
+    # KDL v1 raw string: r"...", r#"..."#, r##"..."##
+    if ch == "r":
+        j = i + 1
+        while j < n and text[j] == "#":
+            j += 1
+        if j < n and text[j] == '"':
+            hashes = j - (i + 1)
+            closing = '"' + ("#" * hashes)
+            end = text.find(closing, j + 1)
+            return n if end == -1 else end + len(closing)
+    # KDL v2 raw string: #"..."#, ##"..."##
+    if ch == "#":
+        j = i
+        while j < n and text[j] == "#":
+            j += 1
+        if j < n and text[j] == '"':
+            hashes = j - i
+            closing = '"' + ("#" * hashes)
+            end = text.find(closing, j + 1)
+            return n if end == -1 else end + len(closing)
+    return i
+
+
 def _find_window_rule_spans(text: str) -> list[tuple[int, int]]:
     """Return ``[(start_char, end_char), ...]`` spans of top-level ``window-rule { ... }`` blocks."""
     spans: list[tuple[int, int]] = []
-    i = 0
     n = len(text)
+    i = 0
+    head_first: str | None = None
+    head_start = -1
+    slashdashed = False
+
     while i < n:
-        m = re.search(r"\bwindow-rule\s*\{", text[i:])
-        if not m:
-            break
-        # Ignore matches inside // line comments
-        line_start = text.rfind("\n", 0, i + m.start()) + 1
-        prefix = text[line_start:i + m.start()]
-        if "//" in prefix:
-            i = text.find("\n", i + m.end())
-            if i == -1:
-                break
+        ch = text[i]
+        # Horizontal whitespace
+        if ch in (" ", "\t", "\r"):
+            i += 1
             continue
-        block_start = i + m.start()
-        brace_pos = i + m.end() - 1
-        depth = 0
-        j = brace_pos
-        in_str = False
-        while j < n:
-            ch = text[j]
-            if ch == '"' and (j == 0 or text[j - 1] != "\\"):
-                in_str = not in_str
-            elif not in_str:
-                if ch == "{":
+        # Statement terminator
+        if ch in ("\n", ";"):
+            head_first = None
+            head_start = -1
+            slashdashed = False
+            i += 1
+            continue
+        # Line or block comment
+        if text.startswith("//", i) or text.startswith("/*", i):
+            i = _skip_kdl_comment(text, i, n)
+            continue
+        # Slashdash disabled node/block
+        if text.startswith("/-", i):
+            if head_first is None:
+                slashdashed = True
+            i += 2
+            continue
+        # Block open
+        if ch == "{":
+            j = i + 1
+            depth = 1
+            while j < n and depth > 0:
+                c = text[j]
+                if text.startswith("//", j) or text.startswith("/*", j):
+                    j = _skip_kdl_comment(text, j, n)
+                    continue
+                if c == '"' or (c in ("r", "#") and (j == 0 or text[j - 1] in (" ", "\t", "\r", "\n", ";", "=", "(", "{"))):
+                    nxt = _skip_kdl_string(text, j, n)
+                    if nxt > j:
+                        j = nxt
+                        continue
+                if c == "{":
                     depth += 1
-                elif ch == "}":
+                elif c == "}":
                     depth -= 1
                     if depth == 0:
-                        spans.append((block_start, j + 1))
-                        i = j + 1
+                        if head_first == "window-rule" and not slashdashed and head_start >= 0:
+                            spans.append((head_start, j + 1))
+                        j += 1
                         break
-            j += 1
-        else:
-            break
+                j += 1
+            head_first = None
+            head_start = -1
+            slashdashed = False
+            i = j
+            continue
+        if ch == "}":
+            head_first = None
+            head_start = -1
+            slashdashed = False
+            i += 1
+            continue
+        # Quoted or raw string token
+        if ch == '"' or (ch in ("r", "#") and (i == 0 or text[i - 1] in (" ", "\t", "\r", "\n", ";", "=", "(", "{"))):
+            nxt = _skip_kdl_string(text, i, n)
+            if nxt > i:
+                if head_first is None:
+                    head_first = text[i:nxt]
+                    head_start = i
+                i = nxt
+                continue
+        if ch == "=":
+            i += 1
+            continue
+        # Bare identifier / argument token (stop before delimiters, comments, or '=')
+        tok_start = i
+        while i < n and text[i] not in (" ", "\t", "\r", "\n", ";", "{", "}", '"', "="):
+            if text.startswith("//", i) or text.startswith("/*", i):
+                break
+            i += 1
+        tok = text[tok_start:i]
+        if head_first is None and tok:
+            head_first = tok
+            head_start = tok_start
     return spans
 
 
@@ -975,6 +1142,10 @@ def games_rules_add_rule(text: str, *, app_id: str, title: str = "",
 # ---------------------------------------------------------------------------
 # 7. Niri layout.kdl structured editor (preset widths, shadow, tab-indicator)
 # ---------------------------------------------------------------------------
+def _is_finite_number(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
 def layout_parse(text: str) -> dict:
     """Parse ``preset-column-widths``, ``shadow``, and ``tab-indicator`` geometry from ``layout.kdl``."""
     presets: list[float] = []
@@ -991,7 +1162,7 @@ def layout_parse(text: str) -> dict:
                 for item in child.get("children") or []:
                     if item["name"] == "proportion":
                         v = kdl_resolver.extract_node_value(item)
-                        if isinstance(v, (int, float)):
+                        if _is_finite_number(v):
                             presets.append(round(float(v), 5))
             elif cname == "shadow":
                 for item in child.get("children") or []:
@@ -1002,18 +1173,18 @@ def layout_parse(text: str) -> dict:
                         shadow["on"] = False
                     elif iname == "softness":
                         v = kdl_resolver.extract_node_value(item)
-                        if isinstance(v, (int, float)):
+                        if _is_finite_number(v):
                             shadow["softness"] = int(v)
                     elif iname == "spread":
                         v = kdl_resolver.extract_node_value(item)
-                        if isinstance(v, (int, float)):
+                        if _is_finite_number(v):
                             shadow["spread"] = int(v)
                     elif iname == "offset":
                         v = kdl_resolver.extract_node_value(item)
                         if isinstance(v, dict):
-                            if isinstance(v.get("x"), (int, float)):
+                            if _is_finite_number(v.get("x")):
                                 shadow["offset_x"] = int(v["x"])
-                            if isinstance(v.get("y"), (int, float)):
+                            if _is_finite_number(v.get("y")):
                                 shadow["offset_y"] = int(v["y"])
                     elif iname == "color":
                         v = kdl_resolver.extract_node_value(item)
@@ -1028,11 +1199,11 @@ def layout_parse(text: str) -> dict:
                             tab_ind["position"] = v
                     elif iname == "gaps-between-tabs":
                         v = kdl_resolver.extract_node_value(item)
-                        if isinstance(v, (int, float)):
+                        if _is_finite_number(v):
                             tab_ind["gaps_between_tabs"] = int(v)
                     elif iname == "corner-radius":
                         v = kdl_resolver.extract_node_value(item)
-                        if isinstance(v, (int, float)):
+                        if _is_finite_number(v):
                             tab_ind["corner_radius"] = int(v)
     return {
         "preset_column_widths": presets or [0.25, 0.33333, 0.5, 0.66667, 0.75, 1.0],
@@ -1126,7 +1297,7 @@ def input_parse(text: str) -> dict:
                         out["xcursor_theme"] = v
                 elif c["name"] == "xcursor-size":
                     v = kdl_resolver.extract_node_value(c)
-                    if isinstance(v, (int, float)):
+                    if _is_finite_number(v):
                         out["xcursor_size"] = int(v)
         elif node["name"] == "input":
             for c in node.get("children") or []:
@@ -1134,11 +1305,11 @@ def input_parse(text: str) -> dict:
                     for k in c.get("children") or []:
                         if k["name"] == "repeat-delay":
                             v = kdl_resolver.extract_node_value(k)
-                            if isinstance(v, (int, float)):
+                            if _is_finite_number(v):
                                 out["repeat_delay"] = int(v)
                         elif k["name"] == "repeat-rate":
                             v = kdl_resolver.extract_node_value(k)
-                            if isinstance(v, (int, float)):
+                            if _is_finite_number(v):
                                 out["repeat_rate"] = int(v)
                 elif c["name"] == "mouse":
                     for m in c.get("children") or []:

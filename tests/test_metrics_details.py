@@ -213,3 +213,151 @@ class DetailedMetricsTests(unittest.TestCase):
     def test_gpu_warmup_and_sleep_are_not_rendered_as_zero_percent(self):
         for status in ('warmup', 'suspended', 'unreadable', 'no-clients'):
             self.assertNotIn('0%', metrics.gpu_activity_text({'status': status, 'percent': None}))
+
+    def test_dual_intel_xe_power_clocks_and_i915_rc6_whole_device_utilization(self):
+        # Card 0: discrete Intel Arc B580 (xe) with clocks, fan, and energy1_input (uJ)
+        xe_dev = self.root / 'sys/bus/pci/devices/0000:03:00.0'
+        xe_dev.mkdir(parents=True)
+        (xe_dev / 'vendor').write_text('0x8086')
+        (xe_dev / 'device').write_text('0xe20b')
+        (xe_dev / 'power').mkdir()
+        (xe_dev / 'power/runtime_status').write_text('active')
+        xe_drv = self.root / 'sys/bus/pci/drivers/xe'
+        xe_drv.mkdir(parents=True)
+        (xe_dev / 'driver').symlink_to(xe_drv)
+        (xe_dev / 'tile0/gt0/freq0').mkdir(parents=True)
+        (xe_dev / 'tile0/gt0/freq0/act_freq').write_text('1550')
+        (xe_dev / 'tile0/gt0/freq0/rp0_freq').write_text('2850')
+        (xe_dev / 'hwmon/hwmon1').mkdir(parents=True)
+        (xe_dev / 'hwmon/hwmon1/energy1_label').write_text('card')
+        (xe_dev / 'hwmon/hwmon1/energy1_input').write_text('100000000')
+        (xe_dev / 'hwmon/hwmon1/fan1_input').write_text('1200')
+        (xe_dev / 'hwmon/hwmon1/temp2_input').write_text('46000')
+        card0 = self.root / 'sys/class/drm/card0'
+        card0.mkdir(parents=True)
+        (card0 / 'device').symlink_to(xe_dev)
+
+        # Card 1: integrated Intel Arrow Lake (i915) with multi-GT RC6 counters and act_freq=0 in RC6
+        i915_dev = self.root / 'sys/bus/pci/devices/0000:00:02.0'
+        i915_dev.mkdir(parents=True)
+        (i915_dev / 'vendor').write_text('0x8086')
+        (i915_dev / 'device').write_text('0x7d67')
+        (i915_dev / 'power').mkdir()
+        (i915_dev / 'power/runtime_status').write_text('active')
+        i915_drv = self.root / 'sys/bus/pci/drivers/i915'
+        i915_drv.mkdir(parents=True)
+        (i915_dev / 'driver').symlink_to(i915_drv)
+        card1 = self.root / 'sys/class/drm/card1'
+        (card1 / 'gt/gt0').mkdir(parents=True)
+        (card1 / 'gt/gt1').mkdir(parents=True)
+        (card1 / 'device').symlink_to(i915_dev)
+        (card1 / 'gt/gt0/rps_act_freq_mhz').write_text('0')
+        (card1 / 'gt/gt0/rps_cur_freq_mhz').write_text('550')
+        (card1 / 'gt/gt0/rps_RP0_freq_mhz').write_text('2000')
+        (card1 / 'gt/gt0/rc6_residency_ms').write_text('10000')
+        (card1 / 'gt/gt1/rc6_residency_ms').write_text('20000')
+
+        self.write('pci.ids', '8086  Intel\n\te20b  Arc B580\n\t7d67  Arrow Lake-S [Intel Graphics]\n')
+
+        # Prime sets baselines so the very next sample computes live watts & i915 RC6 utilization.
+        self.sampler.prime()
+        self.now += 2.0
+        (xe_dev / 'hwmon/hwmon1/energy1_input').write_text('180000000')  # +80 J over 2 s = 40.0 W
+        (card1 / 'gt/gt0/rc6_residency_ms').write_text('11500')         # 1500/2000 ms idle => 25.0% active
+        (card1 / 'gt/gt1/rc6_residency_ms').write_text('22000')         # 2000/2000 ms idle => 0.0% active
+
+        gpus = {g['card']: g for g in self.sampler.sample()['gpus']}
+        dgpu, igpu = gpus['card0'], gpus['card1']
+
+        self.assertEqual(dgpu['role'], 'dgpu')
+        self.assertEqual(dgpu['freq_mhz'], 1550)
+        self.assertEqual(dgpu['max_freq_mhz'], 2850)
+        self.assertEqual(dgpu['fan_rpm'], 1200)
+        self.assertAlmostEqual(dgpu['power_w'], 40.0)
+        self.assertEqual(dgpu['temperature'], 46.0)
+
+        self.assertEqual(igpu['role'], 'igpu')
+        self.assertEqual(igpu['freq_mhz'], 550)  # cur_freq fallback avoids RC6 0 MHz flicker
+        self.assertEqual(igpu['max_freq_mhz'], 2000)
+        self.assertAlmostEqual(igpu['percent'], 25.0)
+        self.assertEqual(igpu['utilization_source'], 'i915-rc6')
+        self.assertEqual(igpu['coverage'], 'whole-device')
+        self.assertEqual(igpu['rc6_gt_percent'], {'gt0': 25.0, 'gt1': 0.0})
+        self.assertIn('RC6', metrics.gpu_activity_text(igpu))
+
+    def test_system_page_dual_gpu_cards_render_and_preserve_sparkline_history(self):
+        import gi
+        gi.require_version('Gtk', '3.0')
+        from gi.repository import Gtk
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No display available for GTK3 widget test')
+
+        import panel_system
+
+        class FakeSystemHost(panel_system.SystemPage):
+            panel_width = 1280
+            alive = True
+            pending = set()
+            metrics_tick_source = None
+            routed = None
+
+            def work(self, fn, done=None, err=None, commit=False):
+                pass
+
+            def feedback(self, msg, error=False):
+                pass
+
+            def launch_external(self, cmd):
+                self.last_cmd = cmd
+
+            def select_control_tab(self, tab, focus=False, subtab=None):
+                self.routed = (tab, subtab)
+
+            def page_visible(self, name):
+                return True
+
+        host = FakeSystemHost()
+        host._build_system()
+        payload = {
+            'cpu_percent': 18.0,
+            'cpu': {'frequency_mhz': 3600.0},
+            'load_average': [0.8, 0.7, 0.6],
+            'memory': {'used': 8 * 1024 ** 3, 'total': 32 * 1024 ** 3, 'percent': 25.0},
+            'disk': {'used': 100 * 1024 ** 3, 'total': 500 * 1024 ** 3, 'free': 400 * 1024 ** 3, 'percent': 20.0},
+            'network': {'interface': 'eth0', 'down_bps': 1024, 'up_bps': 512},
+            'uptime_seconds': 3600,
+            'temperatures': [{'name': 'coretemp · Package id 0', 'celsius': 45.0}],
+            'gpus': [
+                {
+                    'card': 'card1', 'pci_address': '0000:00:02.0', 'role': 'igpu',
+                    'name': 'Arrow Lake-S [Intel Graphics]', 'driver': 'i915',
+                    'percent': 26.0, 'freq_mhz': 550, 'max_freq_mhz': 2000,
+                    'utilization_source': 'i915-rc6', 'coverage': 'whole-device',
+                    'status': 'available', 'rc6_gt_percent': {'gt0': 26.0, 'gt1': 0.0},
+                },
+                {
+                    'card': 'card0', 'pci_address': '0000:03:00.0', 'role': 'dgpu',
+                    'name': 'Battlemage G21 [Arc B580]', 'driver': 'xe',
+                    'percent': 19.0, 'freq_mhz': 1400, 'max_freq_mhz': 2850,
+                    'temperature': 44.0, 'power_w': 38.5, 'fan_rpm': 0,
+                    'utilization_source': 'drm-fdinfo', 'coverage': 'readable-clients',
+                    'status': 'available', 'engine_percent': {'rcs': 19.0, 'vcs': 5.0},
+                },
+            ],
+        }
+        host.apply_metrics(payload)
+        self.assertTrue(host.gpu_live_section.get_visible())
+        self.assertEqual(host._gpu_card_order, ('0000:03:00.0', '0000:00:02.0'))
+        dgpu_widgets = host._gpu_cards['0000:03:00.0']
+        igpu_widgets = host._gpu_cards['0000:00:02.0']
+        self.assertEqual(dgpu_widgets['value'].get_text(), '19%')
+        self.assertIn('38.5 W', dgpu_widgets['stats'].get_text())
+        self.assertEqual(igpu_widgets['value'].get_text(), '26%')
+        self.assertIn('GT0 26%', igpu_widgets['detail'].get_text())
+
+        # Second tick must reuse existing Sparkline widgets (history grows to 2 points).
+        payload['gpus'][0]['percent'] = 31.0
+        host.apply_metrics(payload)
+        self.assertIs(host._gpu_cards['0000:00:02.0']['spark'], igpu_widgets['spark'])
+        self.assertEqual(list(igpu_widgets['spark']._points), [26.0, 31.0])
+        self.assertEqual(igpu_widgets['value'].get_text(), '31%')

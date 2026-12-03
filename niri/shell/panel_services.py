@@ -18,12 +18,19 @@ from control_widgets import (
     wrap_label,
 )
 from i18n import tr
-from omni_ui import DependencyStrip
+from omni_ui import SubtabBar
 import system_settings as desktop_backend
 import systemd_backend as sysd
 
 
 class ServicesPage(Gtk.Box):
+    SUBTABS = (
+        ("desktop", "Desktop services", "桌面托管服务"),
+        ("user", "User systemd", "用户服务 (--user)"),
+        ("system", "System systemd", "系统服务 (root)"),
+        ("timers", "Timers & Boot", "定时任务与开机耗时"),
+    )
+
     def __init__(self, panel):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.panel = panel
@@ -35,20 +42,10 @@ class ServicesPage(Gtk.Box):
 
         # Missing packages are auto-detected inline inside each feature card.
 
-        # Top subtabs
-        tabs = style(Gtk.Box(spacing=6), "md3-subtabs")
-        self._tab_buttons = {}
-        for key, label_text in (
-            ("desktop", tr("Desktop services", "桌面托管服务")),
-            ("user", tr("User systemd", "用户服务 (--user)")),
-            ("system", tr("System systemd", "系统服务 (root)")),
-            ("timers", tr("Timers & Boot", "定时任务与开机耗时")),
-        ):
-            btn = Gtk.ToggleButton(label=label_text)
-            btn.connect("toggled", self._on_tab, key)
-            pack(tabs, btn, True)
-            self._tab_buttons[key] = btn
-        pack(self, tabs)
+        # Top subtabs (uses shared omni_ui.SubtabBar so active tab cannot be un-toggled)
+        self.subtabs = SubtabBar(self.SUBTABS, self._on_tab_selected)
+        self._tab_buttons = self.subtabs.buttons
+        pack(self, self.subtabs)
 
         self.notice = pack(self, wrap_label("", "hint"))
         self.notice.set_no_show_all(True)
@@ -75,7 +72,7 @@ class ServicesPage(Gtk.Box):
         self.card_box = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "card")
         pack(self, self.card_box)
 
-        self._tab_buttons["desktop"].set_active(True)
+        self.subtabs.select("desktop", notify=True)
 
     def _set_notice(self, text: str):
         self.notice.set_text(text)
@@ -86,16 +83,18 @@ class ServicesPage(Gtk.Box):
             child.destroy()
         self.confirm_slot.hide()
 
-    def _on_tab(self, btn, key):
-        if not btn.get_active():
-            return
-        for other_key, other in self._tab_buttons.items():
-            if other_key != key and other.get_active():
-                other.set_active(False)
+    def _on_tab_selected(self, key: str):
         self.scope = key
         self.toolbar.set_visible(key in ("user", "system"))
         self._clear_confirm()
         self.refresh()
+
+    def select_subtab(self, key: str | None):
+        if key:
+            self.subtabs.select(key, notify=True)
+
+    def cycle_subtab(self, delta: int):
+        self.subtabs.cycle(delta)
 
     def _on_destroy(self, *_):
         if self._search_timer is not None:
